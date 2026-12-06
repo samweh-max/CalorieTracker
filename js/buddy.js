@@ -362,6 +362,10 @@ function eventLine(mood, c) {
 export function lineFor(mood, seed, sex, c) {
   const fem = x => sex === 'f' ? (FEM[x] || x).replace('My moustache is shaking', 'My earrings are shaking') : x;
   if (c && c.event) { const e = eventLine(mood, c); if (e) return fem(e); }
+  if (c && c.future) { const es = c.entries || [], left = c.plan ? c.plan.kcal - c.t.kcal : 0;
+    const P = es.length ? ['Planned ahead. Future you says thanks.', 'Look at you, meal-prepping in your head.', r0(Math.abs(left)) + ' kcal ' + (left >= 0 ? 'still free' : 'over') + ' on the plan. Adjust before it happens.', 'A plan! My mother would be proud.']
+      : ['Planning ahead? I love an organised human.', 'Tap + to pencil in a meal. Nothing\'s set in stone.', 'Future food. My favourite kind of food: imaginary.'];
+    return fem(P[Math.abs(seed | 0) % P.length]); }
   let l = LINES[mood] || LINES.neutral;
   if (c && !c.event) { const ctx = contextLines(c); if (ctx.length) l = ctx.concat(l.slice(0, Math.max(2, Math.ceil(ctx.length / 2)))); }
   return fem(l[Math.abs(seed | 0) % l.length]);

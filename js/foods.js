@@ -220,13 +220,13 @@ export function allFoods() {
   return { used, rest };
 }
 
-export function localSearch(q, tab) {
+export function localSearch(q, tab, recentPool) {
   const ws = words(q);
   const lib = Object.values(state.foods);
   let pool;
   if (tab === 'mine') pool = lib.filter(f => f.src === 'mine');
   else if (tab === 'recipes') pool = lib.filter(f => f.src === 'recipe').sort((a, b) => (b.used || 0) - (a.used || 0));
-  else if (tab === 'recent') pool = state.recents.map(id => state.foods[id]).filter(Boolean);
+  else if (tab === 'recent') pool = recentPool || state.recents.map(id => state.foods[id]).filter(Boolean);
   else {
     const seen = new Set(lib.map(f => f.id));
     pool = lib.concat(BASICS.filter(f => !seen.has(f.id)));

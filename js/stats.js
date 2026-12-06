@@ -104,6 +104,7 @@ function counts() {
   const keys = Object.keys(S.state.days).sort();
   let prev = null;
   keys.forEach(k => {
+    if (k > today) return; // planned days count once they arrive
     const d = S.state.days[k]; foods += d.entries.length; cups += d.water || 0; if (d.entries.length) days++;
     if (d.done) done++;
     if ((d.water || 0) >= goal) waterDays++;

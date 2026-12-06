@@ -200,6 +200,35 @@ function entryDetail(e, plan, open) {
     <div class="edline muted">${fmt(e.grams)} ${e.food.liquid ? 'ml' : 'g'}${kc ? ' · ' + Math.round(n.p * 4 / kc * 100) + '% protein, ' + Math.round(n.c * 4 / kc * 100) + '% carbs, ' + Math.round(n.f * 9 / kc * 100) + '% fat' : ''}${when ? ' · logged ' + when : ''}${src ? ' · ' + esc(src) : ''}</div>
     <div class="edhint">${svg('<path d="M15 6l-6 6 6 6"/>', { s: 13, w: 2.6 })}Swipe left to edit or delete</div></div></div></div>`;
 }
+// How far ahead meals can be planned.
+const PLAN_DAYS = 28;
+function maxDay() { return S.addDays(S.todayKey(), PLAN_DAYS); }
+// Calories: up to 10% over is "just over" (amber); beyond that is red.
+function overLevel(cur, tgt) { return cur <= tgt ? null : cur <= tgt * 1.1 ? 'warn' : 'over'; }
+// The serving you used last time becomes the default next time.
+function noteUse(food, unitIdx, amt) {
+  const u = food && food.units && food.units[unitIdx]; if (!u || !(amt > 0)) return;
+  (S.state.lastUse || (S.state.lastUse = {}))[food.id] = { label: u.label, short: u.short || '', g: u.g, amt };
+}
+function lastPick(food) {
+  const L = (S.state.lastUse || {})[food && food.id], us = (food && food.units) || [];
+  if (!L) return null;
+  let i = us.findIndex(u => u.label === L.label && Math.abs(u.g - L.g) < 0.01);
+  if (i < 0 && L.short) i = us.findIndex(u => u.short === L.short && Math.abs(u.g - L.g) < 0.01);
+  if (i < 0) i = us.findIndex(u => u.label === L.label);
+  if (i < 0 && L.short && L.short !== 'serving') i = us.findIndex(u => u.short === L.short);
+  return i < 0 ? null : { unit: i, amt: L.amt };
+}
+function startFor(food) { const lp = lastPick(food); return lp || { unit: 0, amt: F.startAmt(food.units && food.units[0]) }; }
+// Foods logged at this meal, most recent first.
+function mealRecents(meal) {
+  const all = [];
+  Object.values(S.state.days).forEach(d => d.entries.forEach(e => { if (!meal || e.meal === meal) all.push(e); }));
+  all.sort((a, b) => (b.t || 0) - (a.t || 0));
+  const seen = new Set(), out = [];
+  for (const e of all) { const id = e.food.recipeId || e.food.id; if (seen.has(id)) continue; seen.add(id); const f = S.state.foods[id] || e.food; if (f) out.push(f); if (out.length >= 40) break; }
+  return out;
+}
 // Change the day on Today: the highlight glides within a week; a new week slides in from the side.
 function goDay(k) {
   if (k === ui.date) return;
@@ -271,7 +300,7 @@ function buddyEvent(mood, dur) {
 function buddyCtx(d, plan, isToday) {
   const p = S.state.profile;
   return { t: S.totals(d.entries), plan, entries: d.entries, water: d.water || 0, goal: p.waterGoal || 8, isToday, done: !!d.done, streak: S.streak(),
-    event: !!(ui.buddyEv && Date.now() - ui.buddyEv.t < 1500) };
+    event: !!(ui.buddyEv && Date.now() - ui.buddyEv.t < 1500), future: ui.date > S.todayKey() };
 }
 function refreshBuddy(poke, say) {
   const b = document.getElementById('buddy'); if (!b || ui.view !== 'today') return;
@@ -289,18 +318,21 @@ const afterRender = {};
 VIEWS.today = () => {
   const p = S.state.profile, plan = S.plan();
   const k = ui.date, d = S.peekDay(k), t = S.totals(d.entries);
-  const over = t.kcal > plan.kcal;
+  const over = t.kcal > plan.kcal, lvl = overLevel(t.kcal, plan.kcal), oc = lvl === 'warn' ? 'var(--warn)' : 'var(--over)', ocl = lvl === 'warn' ? 'var(--warn-light)' : 'var(--over-light)', oci = lvl === 'warn' ? 'var(--warn-ink)' : 'var(--over)';
   const left = plan.kcal - t.kcal;
-  const isToday = k === S.todayKey();
+  const isToday = k === S.todayKey(), future = k > S.todayKey();
   const hr = new Date().getHours();
   const greet = (hr < 12 ? 'Good morning' : hr < 18 ? 'Good afternoon' : 'Good evening') + (p.name ? ', ' + esc(p.name) : '');
   const wk = weekKeys(k);
   const streak = S.streak();
   const buddyLine = buddyOn() ? BU.lineFor(buddyMood(d, plan, isToday), ui.buddySeed + parseInt(k.slice(-2), 10), S.state.profile.sex, buddyCtx(d, plan, isToday)) : '';
-  const HEX = { 'var(--prot)': '#6366F1', 'var(--carb)': '#F97316', 'var(--fat)': '#EAB308', 'var(--fib)': '#10B981', 'var(--over)': '#DC2626' };
-  const bar = (nm, cur, tgt, col) => { const c = cur > tgt * 1.05 && nm !== 'Protein' && nm !== 'Fibre' ? 'var(--over)' : col, w = clamp(cur / tgt * 100, 0, 100).toFixed(1) + '%', grow = ui.barsPrev[nm] !== w;
-    return `<div class="bar"><span class="nm">${nm}</span><div class="tr"><div class="fl ${grow ? 'grow' : ''}" style="width:${w};background-color:${HEX[c]};background-color:${c}"></div></div><span class="vl">${fmt(cur)} / ${tgt}g</span></div>`; };
+  const HEX = { 'var(--warn)': '#F59E0B', 'var(--prot)': '#6366F1', 'var(--carb)': '#F97316', 'var(--fat)': '#EAB308', 'var(--fib)': '#10B981', 'var(--over)': '#DC2626' };
+  // A little over = amber number, bar keeps its colour. Well over (20%+) = red bar.
+  const bar = (nm, cur, tgt, col) => { const ml = nm === 'Protein' || nm === 'Fibre' ? null : cur > tgt * 1.2 ? 'over' : cur > tgt * 1.05 ? 'warn' : null;
+    const c = ml === 'over' ? 'var(--over)' : col, w = clamp(cur / tgt * 100, 0, 100).toFixed(1) + '%', grow = ui.barsPrev[nm] !== w;
+    return `<div class="bar"><span class="nm">${nm}</span><div class="tr"><div class="fl ${grow ? 'grow' : ''}" style="width:${w};background-color:${HEX[c]};background-color:${c}"></div></div><span class="vl ${ml ? 'vl-' + ml : ''}">${fmt(cur)} / ${tgt}g</span></div>`; };
   const cups = cupsHtml(d.water || 0, p.waterGoal || 8);
+  const yk = S.addDays(k, -1), yd = S.peekDay(yk), yLbl = isToday ? 'yesterday' : S.prettyDate(yk) === 'Today' ? 'today' : S.prettyDate(yk) === 'Yesterday' ? 'yesterday' : S.longDate(yk);
   const mealsHtml = S.meals().map(m => {
     const es = d.entries.filter(e => e.meal === m);
     const kc = es.reduce((s, e) => s + e.n.kcal, 0);
@@ -309,38 +341,40 @@ VIEWS.today = () => {
       <button type="button" class="addbtn press" data-a="addto" data-meal="${esc(m)}" aria-label="Add food to ${esc(m)}">${I.plus({ s: 18, w: 2.8 })}</button></div>
       ${es.length ? mealMacros(m, es, plan, mo) : ''}
       ${es.map(e => { const op = ui.openEntry === e.id; return `<div class="swipe esw"><div class="ebg"><button type="button" class="sw-edit2" data-a="swedit" data-id="${e.id}" tabindex="-1">${svg('<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M14 6l4 4"/>', { s: 18, c: '#fff' })}Edit</button><button type="button" class="swipe-del" data-a="swdel" data-id="${e.id}" tabindex="-1">${I.trash({ s: 18, c: '#fff' })}Delete</button></div><button type="button" class="entry ${op ? 'open' : ''}" data-a="entry" data-id="${e.id}" aria-expanded="${op}" aria-label="${esc(e.food.name)}, ${fmt(e.n.kcal)} kcal. Tap for details, swipe left to edit or delete">${F.foodTile(e.food, 32)}<div class="grow"><div class="nm ell">${esc(e.food.name)}</div><div class="am ell">${esc(amountText(e))}${e.food.brand ? ' · ' + esc(e.food.brand) : ''}</div></div><span class="kc">${fmt(e.n.kcal)}</span><span class="echev" aria-hidden="true">${svg('<path d="M7 10l5 5 5-5"/>', { s: 16, w: 2.6 })}</span></button></div>${entryDetail(e, plan, op)}`; }).join('')}
+      ${(() => { const ys = yd.entries.filter(e => e.meal === m); if (!ys.length) return ''; const have = new Set(es.map(e => e.food.id)); if (ys.every(e => have.has(e.food.id))) return '';
+        return `<button type="button" class="repeat press" data-a="repeat" data-meal="${esc(m)}" aria-label="Add the same ${esc(m)} as ${yLbl}">${svg('<path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/>', { s: 13, w: 2.4 })}Same as ${yLbl} · ${fmt(ys.reduce((s2, e) => s2 + e.n.kcal, 0))} kcal</button>`; })()}
     </div>`;
   }).join('');
   const dayDot = key => {
     const dd = S.peekDay(key); if (!dd.entries.length && !dd.done) return 'transparent';
     if (!dd.done) return 'var(--dim)';
-    return S.totals(dd.entries).kcal > plan.kcal ? 'var(--over)' : 'var(--ring)';
+    const l = overLevel(S.totals(dd.entries).kcal, plan.kcal); return l === 'over' ? 'var(--over)' : l === 'warn' ? 'var(--warn)' : 'var(--ring)';
   };
   return `<div class="screen">
-    <div class="top ${buddyOn() ? 'withbuddy' : ''}">${buddyOn() ? buddyHtml(d, plan, isToday) : ''}<div class="grow" style="min-width:0">${buddyOn() ? `<div class="bubslot"><div class="bubble" id="bubble">${esc(buddyLine)}</div></div>` : ''}<div class="kicker ell">${isToday ? greet : 'Looking back'}</div><h1>samslimmer</h1></div>
+    <div class="top ${buddyOn() ? 'withbuddy' : ''}">${buddyOn() ? buddyHtml(d, plan, isToday) : ''}<div class="grow" style="min-width:0">${buddyOn() ? `<div class="bubslot"><div class="bubble" id="bubble">${esc(buddyLine)}</div></div>` : ''}<div class="kicker ell">${isToday ? greet : future ? 'Planning ahead' : 'Looking back'}</div><h1>samslimmer</h1></div>
       <div class="row" style="gap:8px"><span class="chip" aria-label="${streak} day streak">${I.flame({ s: 16, c: 'var(--flame)', w: 2.4 })}${streak}</span>
         <button type="button" class="chip press" data-a="themeflip" aria-label="Switch to ${isDark() ? 'light' : 'dark'} mode" style="width:38px;justify-content:center;padding:7px 0">${isDark() ? svg('<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>', { s: 18 }) : I.moon({ s: 17 })}</button></div></div>
     <div class="row" style="padding:0 14px"><button type="button" class="iconbtn ghost" data-a="dayshift" data-n="-1" aria-label="Previous day">${I.back({ s: 20 })}</button>
-      <div class="grow" style="text-align:center;font-weight:800;font-size:15px">${S.prettyDate(k)}${isToday ? '' : ` <span class="small muted">· ${S.longDate(k)}</span>`}</div>
-      <button type="button" class="iconbtn ghost" data-a="dayshift" data-n="1" aria-label="Next day" ${isToday ? 'disabled style="opacity:.25"' : ''}>${I.next({ s: 20 })}</button></div>
-    <div class="week ${ui.wkSlide ? 'wk-' + ui.wkSlide : ''}" id="weekstrip">${wk.map(key => { const dd = S.parseKey(key), fut = key > S.todayKey(); return `<button type="button" class="${key === k ? 'sel on' : ''}" data-a="day" data-k="${key}" ${fut ? 'disabled style="opacity:.4"' : ''} aria-label="${S.longDate(key)}"><span>${'MTWTFSS'[(dd.getDay() + 6) % 7]}</span><span class="dot" style="background:${key === k && !d.entries.length ? 'transparent' : dayDot(key)}"></span></button>`; }).join('')}</div>
+      <div class="grow" style="text-align:center;font-weight:800;font-size:15px">${S.prettyDate(k)}${isToday || S.prettyDate(k) === S.longDate(k) ? '' : ` <span class="small muted">· ${S.longDate(k)}</span>`}${future ? ' <span class="planchip">Plan</span>' : ''}</div>
+      <button type="button" class="iconbtn ghost" data-a="dayshift" data-n="1" aria-label="Next day" ${k >= maxDay() ? 'disabled style="opacity:.25"' : ''}>${I.next({ s: 20 })}</button></div>
+    <div class="week ${ui.wkSlide ? 'wk-' + ui.wkSlide : ''}" id="weekstrip">${wk.map(key => { const dd = S.parseKey(key), fut = key > maxDay(); return `<button type="button" class="${key === k ? 'sel on' : ''} ${key > S.todayKey() ? 'fut' : ''}" data-a="day" data-k="${key}" ${fut ? 'disabled style="opacity:.4"' : ''} aria-label="${S.longDate(key)}"><span>${'MTWTFSS'[(dd.getDay() + 6) % 7]}</span><span class="dot" style="background:${key === k && !d.entries.length ? 'transparent' : dayDot(key)}"></span></button>`; }).join('')}</div>
     <div class="content">
       <div class="card rise">
         <div class="ringwrap"><svg width="184" height="184" viewBox="0 0 220 220" role="img" aria-label="${fmt(t.kcal)} of ${fmt(plan.kcal)} calories">
           <circle cx="110" cy="110" r="96" fill="none" stroke="var(--ring-track)" stroke-width="20"/>
-          <circle class="prog" id="ring" cx="110" cy="110" r="96" fill="none" stroke="${over ? 'var(--over-light)' : 'var(--ring)'}" stroke-width="20" stroke-linecap="round" stroke-dasharray="603.2" stroke-dashoffset="${ui.ringPrev}" transform="rotate(-90 110 110)" data-off="${(603.2 * (1 - clamp(t.kcal / plan.kcal, 0, 1))).toFixed(1)}"/>
-          ${over ? `<circle class="prog lap" id="ring2" cx="110" cy="110" r="96" fill="none" stroke="var(--over)" stroke-width="20" stroke-linecap="round" stroke-dasharray="603.2" stroke-dashoffset="${ui.ring2Prev != null ? ui.ring2Prev : 603.2}" transform="rotate(-90 110 110)" data-off="${(603.2 * (1 - clamp((t.kcal - plan.kcal) / plan.kcal, 0.012, 0.985))).toFixed(1)}"/>` : ''}</svg>
-          <div class="ringtext"><span class="k">${over ? 'OVER BY' : 'REMAINING'}</span><span class="n" style="color:${over ? 'var(--over)' : 'var(--ink)'}" data-count="${Math.abs(left)}">${fmt(Math.abs(left))}</span><span class="small muted">${fmt(t.kcal)} of ${fmt(plan.kcal)} kcal</span></div></div>
+          <circle class="prog" id="ring" cx="110" cy="110" r="96" fill="none" stroke="${over ? ocl : 'var(--ring)'}" stroke-width="20" stroke-linecap="round" stroke-dasharray="603.2" stroke-dashoffset="${ui.ringPrev}" transform="rotate(-90 110 110)" data-off="${(603.2 * (1 - clamp(t.kcal / plan.kcal, 0, 1))).toFixed(1)}"/>
+          ${over ? `<circle class="prog lap" id="ring2" cx="110" cy="110" r="96" fill="none" stroke="${oc}" stroke-width="20" stroke-linecap="round" stroke-dasharray="603.2" stroke-dashoffset="${ui.ring2Prev != null ? ui.ring2Prev : 603.2}" transform="rotate(-90 110 110)" data-off="${(603.2 * (1 - clamp((t.kcal - plan.kcal) / plan.kcal, 0.012, 0.985))).toFixed(1)}"/>` : ''}</svg>
+          <div class="ringtext"><span class="k" ${lvl === 'warn' ? 'style="color:var(--warn-ink)"' : ''}>${over ? (lvl === 'warn' ? 'JUST OVER' : 'OVER BY') : future ? 'PLANNED · LEFT' : 'REMAINING'}</span><span class="n" style="color:${over ? oci : 'var(--ink)'}" data-count="${Math.abs(left)}">${fmt(Math.abs(left))}</span><span class="small muted">${fmt(t.kcal)} of ${fmt(plan.kcal)} kcal</span></div></div>
         <div class="bars">${bar('Protein', t.p, plan.p, 'var(--prot)')}${bar('Carbs', t.c, plan.c, 'var(--carb)')}${bar('Fat', t.f, plan.f, 'var(--fat)')}${bar('Fibre', t.fib, plan.fib, 'var(--fib)')}</div>
         <div class="extras">Sugar ${g1(t.sug)} g · Sat fat ${g1(t.sat)} g · Sodium ${fmt(naMg(t.salt))} mg</div>
       </div>
-      <div class="card rise"><div class="row" style="justify-content:space-between;margin-bottom:4px"><span class="h2">Water</span><span class="small muted" id="waterlbl">${d.water} of ${p.waterGoal || 8} cups · ${((d.water * (p.cupMl || 250)) / 1000).toFixed(2).replace(/0$/, '')} L</span></div><div class="cups">${cups}</div></div>
+      ${future ? '' : `<div class="card rise"><div class="row" style="justify-content:space-between;margin-bottom:4px"><span class="h2">Water</span><span class="small muted" id="waterlbl">${d.water} of ${p.waterGoal || 8} cups · ${((d.water * (p.cupMl || 250)) / 1000).toFixed(2).replace(/0$/, '')} L</span></div><div class="cups">${cups}</div></div>`}
       ${isToday && backupDue() ? (() => { const why = backupDue(), n = Object.values(S.state.days).filter(x => x.entries.length).length;
         const [h, b] = why === 'tonight' ? ['Back up today?', 'Today isn\'t backed up yet. One tap saves a copy of all ' + n + ' days.'] : why === 'yesterday' ? ['Yesterday wasn\'t backed up', 'Save a copy now, so nothing is lost if the browser gets cleared.'] : ['Back up your log?', 'Your ' + n + ' days of logging live only on this phone. Save a copy in case the browser gets cleared.'];
         return `<div class="banner rise"><div><div class="h2" style="color:var(--warm-ink2)">${h}</div><div class="small" style="color:var(--warm-ink)">${b}</div></div>
         <div class="row" style="gap:8px"><button type="button" class="btn press" data-a="backup" style="height:44px;font-size:14px">Back up now</button><button type="button" class="btn quiet press" data-a="snooze" style="height:44px;font-size:14px;width:auto;padding:0 18px">Later</button></div></div>`; })() : ''}
       ${mealsHtml}
-      <button type="button" class="btn ${d.done ? 'outline' : ''} press" data-a="done">${d.done ? I.check({ s: 18 }) + (isToday ? ' Day logged · tap to reopen' : ' Marked done · tap to reopen') : I.check({ s: 18, c: '#fff', w: 2.6 }) + (isToday ? ' Done for today' : ' Mark this day as done')}</button>
+      ${future ? `<div class="small muted" style="text-align:center;padding:2px 10px">Planned meals count once the day arrives. Change anything you like until then.</div>` : `<button type="button" class="btn ${d.done ? 'outline' : ''} press" data-a="done">${d.done ? I.check({ s: 18 }) + (isToday ? ' Day logged · tap to reopen' : ' Marked done · tap to reopen') : I.check({ s: 18, c: '#fff', w: 2.6 }) + (isToday ? ' Done for today' : ' Mark this day as done')}</button>`}
       ${!S.storageOk ? '<div class="small" style="color:var(--over-ink);text-align:center">This browser is not letting Samslimmer save. Check private browsing.</div>' : ''}
     </div>${nav('today')}</div>`;
 };
@@ -389,20 +423,24 @@ function resRowInner(f, list) {
     ${kcal != null ? `<div style="display:flex;flex-direction:column;align-items:flex-end"><span class="kc">${fmt(kcal)}</span><span class="small muted">kcal</span></div>` : ''}</button>`;
 }
 function resultsHtml() {
-  const local = F.localSearch(ui.q, ui.tab);
+  const local = F.localSearch(ui.q, ui.tab, ui.tab === 'recent' ? mealRecents(ui.pick ? null : ui.meal) : null);
   const country = S.state.profile.country;
   const q = ui.q.trim();
   let html = '';
-  const tabLbl = { mine: 'Foods you created', recent: 'Logged recently', recipes: (ui.multi || ui.pick) ? 'Your recipes' : 'Your recipes · swipe left to edit or delete' };
+  const tabLbl = { mine: 'Foods you created', recent: ui.pick ? 'Logged recently' : 'Recently had at ' + ui.meal, recipes: (ui.multi || ui.pick) ? 'Your recipes' : 'Your recipes · swipe left to edit or delete' };
   const lbl = q ? (ui.tab === 'all' ? 'Your recipes, foods & everyday basics' : tabLbl[ui.tab])
     : ui.tab === 'all' ? (S.state.recents.length ? 'Recently used' : 'Everyday basics · search for brands & products') : tabLbl[ui.tab];
   if (ui.tab === 'all' && !q) {
-    const { used, rest } = F.allFoods();
+    const all = F.allFoods(), rid = ui.pick && ui.recipe ? ui.recipe.id : null;
+    // Most recent first, specific to the meal you're adding to (any meal when building a recipe).
+    const rec = mealRecents(ui.pick ? null : ui.meal).filter(f => f.id !== rid).slice(0, 8).map(f => S.state.foods[f.id] || f), rids = new Set(rec.map(f => f.id));
+    const used = all.used.filter(f => !rids.has(f.id)), rest = all.rest.filter(f => !rids.has(f.id));
+    if (rec.length) html += `<div class="sectionlbl">${ui.pick ? 'Most recent' : 'Most recent at ' + esc(ui.meal)}</div><div class="list">${rec.map(f => resRow(f, 'local')).join('')}</div>`;
     if (used.length) html += `<div class="sectionlbl">Your most used</div><div class="list">${used.slice(0, 15).map(f => resRow(f, 'local')).join('')}</div>`;
     const more = used.slice(15).concat(rest).sort((a, b) => a.name.localeCompare(b.name));
     html += `<div class="sectionlbl">${used.length ? 'Everything else, A–Z' : 'All foods, A–Z · search for brands & products'}</div><div class="list">${more.map(f => resRow(f, 'local')).join('')}</div>`;
   } else if (local.length) html += `<div class="sectionlbl">${lbl}</div><div class="list">${local.map(f => resRow(f, 'local')).join('')}</div>`;
-  else if (ui.tab !== 'all' || !q) html += `<div class="card empty"><span class="h2">${ui.tab === 'mine' ? 'No foods of your own yet' : ui.tab === 'recipes' ? 'No recipes yet' : ui.tab === 'recent' ? 'Nothing logged yet' : 'Nothing here yet'}</span><span class="small muted">${ui.tab === 'mine' ? 'Tap “Create food” to add one from a label.' : ui.tab === 'recipes' ? 'Cooked something? Tap “Create recipe”, add the ingredients, and log it by the portion.' : 'Foods you log will show up here.'}</span></div>`;
+  else if (ui.tab !== 'all' || !q) html += `<div class="card empty"><span class="h2">${ui.tab === 'mine' ? 'No foods of your own yet' : ui.tab === 'recipes' ? 'No recipes yet' : ui.tab === 'recent' ? (ui.pick ? 'Nothing logged yet' : 'Nothing logged at ' + esc(ui.meal) + ' yet') : 'Nothing here yet'}</span><span class="small muted">${ui.tab === 'mine' ? 'Tap “Create food” to add one from a label.' : ui.tab === 'recipes' ? 'Cooked something? Tap “Create recipe”, add the ingredients, and log it by the portion.' : 'Foods you log will show up here.'}</span></div>`;
   if (ui.tab === 'all' && q.length >= 2) {
     const o = ui.online;
     const cn = F.countryOf(country).where;
@@ -539,13 +577,13 @@ function openFoodSheet(food, opts = {}) {
   food = withEdits(food);
   if (!opts.mode || opts.mode === 'add' || opts.mode === 'ingadd') { if (!food.partial) food = F.withUnits(food, favUnits()); }
   if (opts.sel && !opts.mode) opts.mode = 'seladd';
-  const u0 = food.units && food.units[0];
-  sheet = Object.assign({ type: 'food', food, amt: F.startAmt(u0), unit: 0, meal: ui.meal || defaultMeal(), mode: ui.pick ? 'ingadd' : 'add', anim: true }, opts);
+  const st = !opts.mode || opts.mode === 'add' || opts.mode === 'ingadd' || opts.mode === 'seladd' ? startFor(food) : { unit: 0, amt: F.startAmt(food.units && food.units[0]) };
+  sheet = Object.assign({ type: 'food', food, amt: st.amt, unit: st.unit, meal: ui.meal || defaultMeal(), mode: ui.pick ? 'ingadd' : 'add', anim: true }, opts);
   pad = null;
   renderOverlay();
   if (food.partial) {
     F.cnfDetails(food).then(full => {
-      if (sheet && sheet.food === food) { if (sheet.sel && ui.pick && ui.recipe && full.id === ui.recipe.id) { closeSheet(); return; } sheet.food = F.withUnits(full, favUnits()); sheet.amt = F.startAmt(sheet.food.units[0]); sheet.unit = 0; sheet.anim = false; renderOverlay(); }
+      if (sheet && sheet.food === food) { if (sheet.sel && ui.pick && ui.recipe && full.id === ui.recipe.id) { closeSheet(); return; } sheet.food = F.withUnits(full, favUnits()); const st2 = startFor(sheet.food); sheet.amt = st2.amt; sheet.unit = st2.unit; sheet.anim = false; renderOverlay(); }
     }).catch(() => { if (sheet && sheet.food === food) { closeSheet(); toast('Couldn\'t load that food', 'Health Canada\'s database didn\'t answer. Try again in a moment.'); } });
   }
 }
@@ -601,6 +639,7 @@ function addFoodNow() {
     if (f.recipe && ui.recipe.id === f.id) { toast('A recipe can\'t include itself'); return; }
     if (f.src !== 'recipe') S.rememberFood(clean);
     ui.recipe.ings.push({ id: S.uid(), food: clean, amt: sheet.amt, unit: sheet.unit, grams, n });
+    noteUse(f, sheet.unit, sheet.amt);
     closeSheet(true); ui.pick = null; ui.view = 'recipe'; render(); window.scrollTo(0, document.body.scrollHeight);
     toast(f.name + ' added to the recipe', fmt(n.kcal) + ' kcal', 'good');
     return;
@@ -608,6 +647,7 @@ function addFoodNow() {
   S.rememberFood(clean);
   const d = S.day(ui.date);
   d.entries.push({ id: S.uid(), meal: sheet.meal, food: clean, amt: sheet.amt, unit: sheet.unit, grams, n, t: Date.now() });
+  noteUse(f, sheet.unit, sheet.amt);
   S.save();
   if (sheet.mode !== 'edit') buddyEvent(BU.reactTo([clean], n.kcal));
   const meal = sheet.meal;
@@ -1578,7 +1618,7 @@ document.addEventListener('pointerup', e => {
   if (!wsw) return; const dx = e.clientX - wsw.x, dy = e.clientY - wsw.y; wsw = null;
   if (Math.abs(dx) < 50 || Math.abs(dx) < Math.abs(dy) * 1.5) return;
   swipeJustEnded = true; setTimeout(() => { swipeJustEnded = false; }, 80);
-  let k = S.addDays(ui.date, dx < 0 ? 7 : -7); const t = S.todayKey(); if (k > t) k = t;
+  let k = S.addDays(ui.date, dx < 0 ? 7 : -7); const t = maxDay(); if (k > t) k = t;
   if (k !== ui.date) goDay(k);
 });
 
@@ -1683,6 +1723,7 @@ function addAllSelected() {
     const clean = { id: f.id, name: f.name, brand: f.brand || '', src: f.src, liquid: !!f.liquid, per: f.per, units: f.units, code: f.code, cat: f.cat };
     if (f.recipe) clean.recipeId = f.id;
     if (f.src !== 'recipe' || !pick) S.rememberFood(clean);
+    noteUse(f, x.unit, x.amt);
     if (pick) ui.recipe.ings.push({ id: S.uid(), food: clean, amt: x.amt, unit: x.unit, grams, n: nn });
     else S.day(ui.date).entries.push({ id: S.uid(), meal, food: clean, amt: x.amt, unit: x.unit, grams, n: nn, t: Date.now() });
   });
@@ -1725,7 +1766,7 @@ const A = {
   go: (d, el, e) => { e.preventDefault(); if (d.v === 'foods') ui.meal = null; go(d.v); },
   // today
   day: d => { ui.date = d.k; render(); },
-  dayshift: d => { const k = S.addDays(ui.date, +d.n); if (k <= S.todayKey()) goDay(k); },
+  dayshift: d => { const k = S.addDays(ui.date, +d.n); if (k <= maxDay()) goDay(k); },
   cup: (d, el) => setWater(+d.i + 1, el),
   cupmore: (d, el) => setWater((S.day(ui.date).water || 0) + 1, el),
   addto: d => { ui.meal = d.meal; ui.view = 'foods'; ui.q = ''; ui.tab = 'all'; ui.online = { q: '', status: 'idle', items: [], cnf: [] }; render(); window.scrollTo(0, 0); },
@@ -1834,7 +1875,7 @@ const A = {
     const i = ui.sel.findIndex(x => x.food.id === f.id);
     if (i >= 0) { ui.sel.splice(i, 1); refreshMulti(f.id, false); return; }
     if (ui.pick && ui.recipe && f.id === ui.recipe.id) { toast('A recipe can\'t include itself'); return; }
-    const add = food => { food = F.withUnits(withEdits(food), favUnits()); const u0 = food.units[0]; ui.sel.push({ food, unit: 0, amt: F.startAmt(u0) }); ui.lastPicked = f.id; refreshMulti(f.id, true); ui.lastPicked = null; if (navigator.vibrate) navigator.vibrate(6); };
+    const add = food => { food = F.withUnits(withEdits(food), favUnits()); const st = startFor(food); ui.sel.push({ food, unit: st.unit, amt: st.amt }); ui.lastPicked = f.id; refreshMulti(f.id, true); ui.lastPicked = null; if (navigator.vibrate) navigator.vibrate(6); };
     if (f.partial) F.cnfDetails(f).then(add).catch(() => toast('Couldn\'t load that food', 'Health Canada\'s database didn\'t answer.'));
     else add(f);
   },
@@ -1901,9 +1942,19 @@ const A = {
   },
   smeal: d => { sheet.meal = d.m; renderOverlay(true); },
   addfood: () => addFoodNow(),
+  repeat: d => {
+    const k = ui.date, ys = S.peekDay(S.addDays(k, -1)).entries.filter(e => e.meal === d.meal); if (!ys.length) return;
+    const day = S.day(k), have = new Set(day.entries.filter(e => e.meal === d.meal).map(e => e.food.id));
+    const add = ys.filter(e => !have.has(e.food.id)).map(e => Object.assign(JSON.parse(JSON.stringify(e)), { id: S.uid(), t: Date.now() }));
+    if (!add.length) return;
+    add.forEach(e => { day.entries.push(e); S.rememberFood(e.food); });
+    const ids = new Set(add.map(e => e.id)); S.save(); render();
+    if (navigator.vibrate) navigator.vibrate(10);
+    toast(add.length + (add.length > 1 ? ' foods' : ' food') + ' added to ' + d.meal, fmt(add.reduce((s2, e) => s2 + e.n.kcal, 0)) + ' kcal, same as the day before', 'good', { label: 'Undo', fn: () => { const d2 = S.day(k); d2.entries = d2.entries.filter(e => !ids.has(e.id)); S.save(); if (ui.view === 'today') render(); } });
+  },
   saveentry: () => {
     const day = S.day(ui.date), e = day.entries.find(x => x.id === sheet.entryId);
-    if (e) { const { grams, n } = sheetNumbers(); Object.assign(e, { amt: sheet.amt, unit: sheet.unit, grams, n, meal: sheet.meal }); if (sheet.foodEdited) e.food = cleanFood(sheet.food); S.save(); }
+    if (e) { const { grams, n } = sheetNumbers(); Object.assign(e, { amt: sheet.amt, unit: sheet.unit, grams, n, meal: sheet.meal }); if (sheet.foodEdited) e.food = cleanFood(sheet.food); noteUse(sheet.food, sheet.unit, sheet.amt); S.save(); }
     closeSheet(); render(); toast('Updated');
   },
   delentry: () => {
