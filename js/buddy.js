@@ -303,7 +303,7 @@ export function moodFor(day, plan, opts) {
   if (t.kcal > plan.kcal * 1.08) return 'coma';
   const per = 1000 / Math.max(1, t.kcal);
   if (t.sug * per > 75 && t.sug > 40) return 'sugar';
-  if (o.isToday && hr >= 14 && day.water < goal / 2) return 'thirsty';
+  if (!o.waterOff && o.isToday && hr >= 14 && day.water < goal / 2) return 'thirsty';
   if (o.isToday && hr >= 15 && hr < 22 && t.kcal < plan.kcal * 0.3 && !day.done) return 'hungry';
   const sc = healthScore(day.entries);
   if (sc != null && sc < 38) return 'sad';
@@ -341,7 +341,7 @@ export function contextLines(c) {
     if (c.isToday && hr >= 14 && !meals.has('Lunch')) L.push('No lunch logged. Did we forget, or are we lying?');
     if (c.isToday && hr >= 20 && !meals.has('Dinner')) L.push('Dinner? Hello? Anyone in the kitchen?');
   }
-  if (c.water >= c.goal) L.push('All ' + c.goal + ' cups done. I\'m basically a fountain.');
+  if (c.waterOff) { /* water tracking is off */ } else if (c.water >= c.goal) L.push('All ' + c.goal + ' cups done. I\'m basically a fountain.');
   else if (c.isToday && (hr >= 12 || c.water)) L.push(c.water + ' of ' + c.goal + ' cups. ' + (c.goal - c.water) + ' to go, habibi.');
   if (c.streak >= 2) L.push(c.streak + '-day streak! Don\'t you dare break it.');
   if (c.done) L.push('Day marked done. Feet up, remote in hand.');

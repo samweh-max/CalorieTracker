@@ -186,6 +186,7 @@ export function nextMilestones(n = 2) {
     const prevStep = s.steps.filter(([k]) => k <= s.v).pop();
     const from = prevStep ? prevStep[0] : 0, frac = (s.v - from) / (step[0] - from);
     const left = step[0] - s.v;
+    if (s.kind === 'water' && S.state.settings && S.state.settings.water === false) return;
     out.push({ kind: s.kind, text: s.next(step[0], s.key === 'water' ? left : Math.ceil(left)), frac: Math.max(0, Math.min(1, frac)), left });
   });
   return out.sort((a, b) => b.frac - a.frac).slice(0, n);

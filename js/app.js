@@ -238,6 +238,8 @@ function goDay(k) {
   ui.date = k; render(); ui.wkSlide = null;
   if (r0) glideTo(r0, '#weekstrip [data-k="' + k + '"]');
 }
+// Water tracking can be switched off in Me.
+function waterOn() { return (S.state.settings || {}).water !== false; }
 function setWater(target, el) {
   const day = S.day(ui.date), before = day.water || 0, p = S.state.profile, goal = p.waterGoal || 8;
   day.water = before === target ? target - 1 : target; S.save();
@@ -278,7 +280,7 @@ function amountText(e) {
 function buddyName() { const p = S.state.profile; return p && p.sex === 'f' ? 'Little Samira' : 'Little Samer'; }
 function buddyOn() { return S.state.settings.buddy !== false && !!S.state.profile; }
 function buddyMood(d, plan, isToday) {
-  return BU.moodFor(d, plan, { ev: ui.buddyEv, isToday, waterGoal: S.state.profile.waterGoal || 8 });
+  return BU.moodFor(d, plan, { ev: ui.buddyEv, isToday, waterGoal: S.state.profile.waterGoal || 8, waterOff: !waterOn() });
 }
 function buddyProps(mood, size) {
   const p = S.state.profile, st = S.state.settings;
@@ -299,7 +301,7 @@ function buddyEvent(mood, dur) {
 // The facts Little Samer talks about.
 function buddyCtx(d, plan, isToday) {
   const p = S.state.profile;
-  return { t: S.totals(d.entries), plan, entries: d.entries, water: d.water || 0, goal: p.waterGoal || 8, isToday, done: !!d.done, streak: S.streak(),
+  return { t: S.totals(d.entries), plan, entries: d.entries, water: d.water || 0, goal: p.waterGoal || 8, waterOff: !waterOn(), isToday, done: !!d.done, streak: S.streak(),
     event: !!(ui.buddyEv && Date.now() - ui.buddyEv.t < 1500), future: ui.date > S.todayKey() };
 }
 function refreshBuddy(poke, say) {
@@ -368,7 +370,7 @@ VIEWS.today = () => {
         <div class="bars">${bar('Protein', t.p, plan.p, 'var(--prot)')}${bar('Carbs', t.c, plan.c, 'var(--carb)')}${bar('Fat', t.f, plan.f, 'var(--fat)')}${bar('Fibre', t.fib, plan.fib, 'var(--fib)')}</div>
         <div class="extras">Sugar ${g1(t.sug)} g · Sat fat ${g1(t.sat)} g · Sodium ${fmt(naMg(t.salt))} mg</div>
       </div>
-      ${future ? '' : `<div class="card rise"><div class="row" style="justify-content:space-between;margin-bottom:4px"><span class="h2">Water</span><span class="small muted" id="waterlbl">${d.water} of ${p.waterGoal || 8} cups · ${((d.water * (p.cupMl || 250)) / 1000).toFixed(2).replace(/0$/, '')} L</span></div><div class="cups">${cups}</div></div>`}
+      ${future || !waterOn() ? '' : `<div class="card rise"><div class="row" style="justify-content:space-between;margin-bottom:4px"><span class="h2">Water</span><span class="small muted" id="waterlbl">${d.water} of ${p.waterGoal || 8} cups · ${((d.water * (p.cupMl || 250)) / 1000).toFixed(2).replace(/0$/, '')} L</span></div><div class="cups">${cups}</div></div>`}
       ${isToday && backupDue() ? (() => { const why = backupDue(), n = Object.values(S.state.days).filter(x => x.entries.length).length;
         const [h, b] = why === 'tonight' ? ['Back up today?', 'Today isn\'t backed up yet. One tap saves a copy of all ' + n + ' days.'] : why === 'yesterday' ? ['Yesterday wasn\'t backed up', 'Save a copy now, so nothing is lost if the browser gets cleared.'] : ['Back up your log?', 'Your ' + n + ' days of logging live only on this phone. Save a copy in case the browser gets cleared.'];
         return `<div class="banner rise"><div><div class="h2" style="color:var(--warm-ink2)">${h}</div><div class="small" style="color:var(--warm-ink)">${b}</div></div>
@@ -1149,9 +1151,9 @@ VIEWS.me = () => {
         <div class="h2" style="margin-top:4px">Units</div><div class="row" style="gap:6px">${opt('units', 'metric', 'kg & cm')}${opt('units', 'uk', 'st & lb')}${opt('units', 'us', 'lb')}</div>
         <div class="h2" style="margin-top:4px">Favourite food units</div><div class="small muted">These show first when you add a food, and the first one that fits is picked for you. Volume units (ml, cup, tbsp…) appear on drinks, sauces, oils, yoghurt and the like.</div>
         <div class="row" style="gap:6px;flex-wrap:wrap">${F.ALL_UNITS.map(([k, l]) => { const on = favUnits().indexOf(k) >= 0; return `<button type="button" class="pill unit ${on ? 'on' : ''}" data-a="favunit" data-v="${k}" aria-pressed="${on}" title="${l}">${k === 'serving' ? 'Servings' : k}</button>`; }).join('')}</div></div>
-      <div class="card rise" style="display:flex;flex-direction:column;gap:10px"><div class="h2">Water</div>
-        <div class="row"><span class="grow small" style="font-size:14px">Daily goal</span><button type="button" class="step press" style="height:40px" data-a="water" data-f="waterGoal" data-d="-1" aria-label="Fewer cups">${I.minus({ s: 18, w: 2.8 })}</button><span style="width:70px;text-align:center;font-weight:800">${p.waterGoal || 8} cups</span><button type="button" class="step press" style="height:40px" data-a="water" data-f="waterGoal" data-d="1" aria-label="More cups">${I.plus({ s: 18, w: 2.8 })}</button></div>
-        <div class="row"><span class="grow small" style="font-size:14px">Cup size</span><button type="button" class="step press" style="height:40px" data-a="water" data-f="cupMl" data-d="-50" aria-label="Smaller cup">${I.minus({ s: 18, w: 2.8 })}</button><span style="width:70px;text-align:center;font-weight:800">${p.cupMl || 250} ml</span><button type="button" class="step press" style="height:40px" data-a="water" data-f="cupMl" data-d="50" aria-label="Bigger cup">${I.plus({ s: 18, w: 2.8 })}</button></div></div>
+      <div class="card rise" style="display:flex;flex-direction:column;gap:10px"><div class="row"><div class="grow"><div class="h2">Water</div>${waterOn() ? '' : '<div class="small muted">Hidden from Today, the dashboard and your report.</div>'}</div><button type="button" class="switch ${waterOn() ? 'on' : ''}" role="switch" aria-checked="${waterOn()}" aria-label="Track water" data-a="buddyset" data-k="water"></button></div>
+        ${waterOn() ? `<div class="row"><span class="grow small" style="font-size:14px">Daily goal</span><button type="button" class="step press" style="height:40px" data-a="water" data-f="waterGoal" data-d="-1" aria-label="Fewer cups">${I.minus({ s: 18, w: 2.8 })}</button><span style="width:70px;text-align:center;font-weight:800">${p.waterGoal || 8} cups</span><button type="button" class="step press" style="height:40px" data-a="water" data-f="waterGoal" data-d="1" aria-label="More cups">${I.plus({ s: 18, w: 2.8 })}</button></div>
+        <div class="row"><span class="grow small" style="font-size:14px">Cup size</span><button type="button" class="step press" style="height:40px" data-a="water" data-f="cupMl" data-d="-50" aria-label="Smaller cup">${I.minus({ s: 18, w: 2.8 })}</button><span style="width:70px;text-align:center;font-weight:800">${p.cupMl || 250} ml</span><button type="button" class="step press" style="height:40px" data-a="water" data-f="cupMl" data-d="50" aria-label="Bigger cup">${I.plus({ s: 18, w: 2.8 })}</button></div>` : ''}</div>
       <div class="card rise" style="display:flex;flex-direction:column;gap:10px"><div class="h2">Meals</div><div class="small muted">Breakfast, Lunch, Dinner and Snacks are always there. Add your own, e.g. “Pre-workout”.</div>
         ${custom.map(m => `<div class="row"><span class="grow" style="font-weight:700">${esc(m)}</span><button type="button" class="iconbtn" data-a="delmeal" data-m="${esc(m)}" aria-label="Remove ${esc(m)}">${I.x({ s: 16 })}</button></div>`).join('')}
         <div class="row" style="gap:8px"><input class="input" id="newmeal" placeholder="New meal name" maxlength="20" style="height:44px"><button type="button" class="btn press" data-a="addmeal" style="width:auto;padding:0 18px;height:44px">Add</button></div></div>
@@ -1349,7 +1351,7 @@ VIEWS.dash = () => {
         <button type="button" class="btn outline press" data-a="logweight" style="height:46px;font-size:14px">${I.plus({ s: 16, w: 2.6 })}Log today's weight</button>
         ${weighList()}</div>
       ${ratingsCard()}
-      <div class="card rise row" style="gap:14px">${cupSvg(true)}<div class="grow"><div class="h2">Water</div><div class="small muted">${g1(cups.reduce((a, b) => a + b, 0) / 7)} cups a day this week · goal hit ${hit} of 7 days</div></div></div>
+      ${waterOn() ? `<div class="card rise row" style="gap:14px">${cupSvg(true)}<div class="grow"><div class="h2">Water</div><div class="small muted">${g1(cups.reduce((a, b) => a + b, 0) / 7)} cups a day this week · goal hit ${hit} of 7 days</div></div></div>` : ''}
     </div>${nav('dash')}</div>`;
 };
 function weighList() {

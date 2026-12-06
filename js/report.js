@@ -127,7 +127,7 @@ export function buildLogPdf(from, to) {
   const ws = (st.weights || []).filter(w => w[0] >= from && w[0] <= to).sort((a, b) => a[0] < b[0] ? -1 : 1);
   const info = [];
   if (p.sex) info.push((p.sex === 'f' ? 'Female' : 'Male') + (p.dob ? ', age ' + S.ageOf(p.dob) : p.age ? ', age ' + p.age : '') + (p.hcm ? ', height ' + p.hcm + ' cm' : ''));
-  info.push('Water: average ' + r1(water / n) + ' cups a day (' + (p.cupMl || 250) + ' ml cups)');
+  if (!st.settings || st.settings.water !== false) info.push('Water: average ' + r1(water / n) + ' cups a day (' + (p.cupMl || 250) + ' ml cups)');
   if (ws.length) info.push('Weight: ' + ws.map(w => short(w[0]).replace(/ \d{4}$/, '') + ' ' + r1(w[1]) + ' kg').slice(0, 8).join(' · ') + (ws.length > 8 ? ' …' : ''));
   info.forEach(t => { doc.text(M, y, t, { size: 8.5, color: '#55646A', max: R - M }); y += 13; });
   y += 8;
@@ -141,7 +141,7 @@ export function buildLogPdf(from, to) {
     if (!d || !d.entries.length) return;
     need(60);
     doc.text(M, y + 4, fmtD(k), { size: 11, bold: true });
-    doc.text(R, y + 4, (d.water || 0) + ' cups of water' + (d.done ? ' · day marked complete' : ''), { size: 8, color: '#55646A', align: 'right' });
+    doc.text(R, y + 4, (st.settings && st.settings.water === false ? '' : (d.water || 0) + ' cups of water') + (d.done ? (st.settings && st.settings.water === false ? 'Day marked complete' : ' · day marked complete') : ''), { size: 8, color: '#55646A', align: 'right' });
     y += 18; head();
     const meals = S.meals().concat([...new Set(d.entries.map(e => e.meal))].filter(m => S.meals().indexOf(m) < 0));
     meals.forEach(m => {
