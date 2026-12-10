@@ -5,6 +5,7 @@ import { startScanner, validBarcode } from './scan.js';
 import * as T from './stats.js';
 import * as BU from './buddy.js';
 import * as RP from './report.js';
+import * as BD from './body.js';
 
 const $app = document.getElementById('app');
 const $ov = document.getElementById('overlay');
@@ -839,6 +840,7 @@ function renderOverlay(fromPad) {
   else if (sheet.type === 'multi') inner = multiSheetHtml();
   else if (sheet.type === 'quiz') inner = quizSheetHtml();
   else if (sheet.type === 'export') inner = exportSheetHtml();
+  else if (sheet.type === 'bimport') inner = scaleImportSheet();
   else if (sheet.type === 'country') inner = `<div class="sheet ${sheet.anim ? 'anim' : ''}" role="dialog" aria-label="Where do you buy food?"><div class="grab"></div>
     <div class="row"><h3 class="grow">Where do you buy food?</h3><button type="button" class="iconbtn" data-a="close" aria-label="Close">${I.x({ s: 18 })}</button></div>
     <div class="small muted">Search shows products from this country first. Built-in basics (including Lebanese & Gulf dishes) are always there.</div>
@@ -1357,59 +1359,164 @@ function niceStep(span, units) {
   const opts = units === 'metric' ? [0.2, 0.5, 1, 2, 5, 10, 20] : units === 'us' ? [0.5, 1, 2, 5, 10, 20, 50] : [1, 2, 7, 14, 28, 56];
   return opts.find(o => span / o <= 4) || opts[opts.length - 1];
 }
-function weightChart(keys) {
-  const ws = T.weightsSorted(), p = S.state.profile, units = p.units, today = S.todayKey();
-  if (ws.length < 2) return `<div class="wempty">${svg('<path d="M3 17l5-5 4 3 8-8"/><path d="M15 7h5v5"/>', { s: 26, w: 2 })}<div><b>Your trend appears after two weigh-ins.</b><div class="small muted">Weigh yourself at the same time each day, ideally in the morning, for the cleanest line.</div></div></div>`;
-  const tr = T.weightTrend();
-  // Window: the chosen range, but always at least the last two weigh-ins.
-  let from = keys[0] < ws[0][0] ? S.addDays(ws[0][0], -1) : keys[0]; const inWin = ws.filter(w => w[0] >= from);
-  let note = '';
-  if (inWin.length < 2) { from = ws[ws.length - 2][0]; note = 'Not enough weigh-ins in this range, showing since ' + S.longDate(from).replace(/^\w+ /, ''); }
-  const to = today, days = Math.max(1, Math.round((S.parseKey(to) - S.parseKey(from)) / 864e5));
-  const pts = ws.filter(w => w[0] >= from && w[0] <= to), trw = tr.filter(d => d.k >= from && d.k <= to);
-  const showTrend = ws.length >= 3;
-  // Y range in your units.
-  let vals = pts.map(w => toU(w[1])).concat(showTrend ? trw.map(d => toU(d.t)) : []);
+// A general line chart: dots for readings, an optional smoothed line, real date and value axes,
+// an optional shaded "healthy range" band and goal line. Drag a finger across it to read any point.
+function lineChart(c) {
+  const { id, pts, from, to } = c, days = Math.max(1, Math.round((S.parseKey(to) - S.parseKey(from)) / 864e5));
+  let vals = pts.map(x => x[1]).concat((c.line || []).map(x => x[1]));
   let lo = Math.min(...vals), hi = Math.max(...vals);
-  const goal = p.gkg ? toU(p.gkg) : null, span0 = Math.max(hi - lo, units === 'metric' ? 1 : 2);
-  const goalIn = goal != null && goal >= lo - span0 * 0.8 && goal <= hi + span0 * 0.8;
-  if (goalIn) { lo = Math.min(lo, goal); hi = Math.max(hi, goal); }
-  const step = niceStep(Math.max(hi - lo, units === 'metric' ? 1 : 2), units);
+  const span0 = Math.max(hi - lo, c.minSpan || 1);
+  const goalIn = c.goal != null && c.goal >= lo - span0 * 0.8 && c.goal <= hi + span0 * 0.8;
+  if (goalIn) { lo = Math.min(lo, c.goal); hi = Math.max(hi, c.goal); }
+  const steps = c.steps || [0.2, 0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500];
+  const step = steps.find(o => Math.max(hi - lo, c.minSpan || 1) / o <= 4) || steps[steps.length - 1];
   lo = Math.floor((lo - step * 0.25) / step) * step; hi = Math.ceil((hi + step * 0.25) / step) * step;
   if (hi - lo < step * 2) hi = lo + step * 2;
-  // Geometry.
-  const W = Math.round(clamp(Math.min(window.innerWidth || 390, 480) - 64, 240, 420)), H = 206, L = units === 'uk' ? 46 : 36, R = 10, Tp = 18, B = 24;
+  if (c.floor != null && lo < c.floor) lo = c.floor;
+  const W = Math.round(clamp(Math.min(window.innerWidth || 390, 480) - 64, 240, 420)), H = c.h || 206, L = c.left || 36, R = 10, Tp = 18, B = 24;
   const X = k => L + (S.parseKey(k) - S.parseKey(from)) / 864e5 / days * (W - L - R), Y = v => Tp + (hi - v) / (hi - lo) * (H - Tp - B);
-  let grid = `<text x="${L - 6}" y="7" class="wy" style="font-size:9px">${units === 'uk' ? '' : wU()}</text>`;
-  for (let v = lo; v <= hi + 1e-6; v += step) grid += `<line x1="${L}" x2="${W - R}" y1="${Y(v).toFixed(1)}" y2="${Y(v).toFixed(1)}" class="wg"/><text x="${L - 6}" y="${(Y(v) + 3.5).toFixed(1)}" class="wy">${tickLbl(v)}</text>`;
-  // X ticks: days, weeks or months depending on the window.
-  const xt = []; const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const tl = c.tick || (v => g1(v));
+  let grid = c.unit ? `<text x="${L - 6}" y="7" class="wy" style="font-size:9px">${c.unit}</text>` : '';
+  if (c.band) { const b0 = Math.max(lo, c.band[0]), b1 = Math.min(hi, c.band[1]); if (b1 > b0) grid += `<rect x="${L}" width="${W - L - R}" y="${Y(b1).toFixed(1)}" height="${(Y(b0) - Y(b1)).toFixed(1)}" class="wband"/>`; }
+  for (let v = lo; v <= hi + 1e-6; v += step) grid += `<line x1="${L}" x2="${W - R}" y1="${Y(v).toFixed(1)}" y2="${Y(v).toFixed(1)}" class="wg"/><text x="${L - 6}" y="${(Y(v) + 3.5).toFixed(1)}" class="wy">${tl(v)}</text>`;
+  const xt = [], MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
   if (days <= 10) { for (let k = from; k <= to; k = S.addDays(k, days <= 7 ? 1 : 2)) xt.push([k, S.parseKey(k).toLocaleDateString('en-GB', { weekday: 'short' }).slice(0, 3)]); }
-  else if (days <= 75) { const stepD = days <= 35 ? 7 : 14; for (let k = to; k >= from; k = S.addDays(k, -stepD)) { const d = S.parseKey(k); xt.unshift([k, d.getDate() + ' ' + MON[d.getMonth()]]); } }
-  else { const d0 = S.parseKey(from), every = days <= 200 ? 1 : days <= 420 ? 2 : days <= 800 ? 3 : 6; const d = new Date(d0.getFullYear(), d0.getMonth() + 1, 1);
-    while (d <= S.parseKey(to)) { if (d.getMonth() % every === 0 || every === 1) { const k = S.keyOf ? S.keyOf(d) : d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-01'; xt.push([k, MON[d.getMonth()] + (d.getMonth() === 0 ? ' ' + String(d.getFullYear()).slice(2) : '')]); } d.setMonth(d.getMonth() + 1); } }
+  else if (days <= 75) { const sd = days <= 35 ? 7 : 14; for (let k = to; k >= from; k = S.addDays(k, -sd)) { const d = S.parseKey(k); xt.unshift([k, d.getDate() + ' ' + MON[d.getMonth()]]); } }
+  else { const d0 = S.parseKey(from), every = days <= 200 ? 1 : days <= 420 ? 2 : days <= 800 ? 3 : 6, d = new Date(d0.getFullYear(), d0.getMonth() + 1, 1);
+    while (d <= S.parseKey(to)) { if (d.getMonth() % every === 0 || every === 1) xt.push([S.keyOf(d), MON[d.getMonth()] + (d.getMonth() === 0 ? ' ' + String(d.getFullYear()).slice(2) : '')]); d.setMonth(d.getMonth() + 1); } }
   const xs = xt.map(([k, l]) => { const x = X(k); return x < L + 8 || x > W - R - 4 ? '' : `<line x1="${x.toFixed(1)}" x2="${x.toFixed(1)}" y1="${H - B}" y2="${H - B + 4}" class="wg"/><text x="${x.toFixed(1)}" y="${H - 7}" class="wx">${l}</text>`; }).join('');
-  const tl = showTrend ? trw.map(d => X(d.k).toFixed(1) + ',' + Y(toU(d.t)).toFixed(1)).join(' ') : pts.map(w => X(w[0]).toFixed(1) + ',' + Y(toU(w[1])).toFixed(1)).join(' ');
-  const first = showTrend ? trw[0] : null, last = showTrend ? trw[trw.length - 1] : null;
-  const area = showTrend && trw.length > 1 ? `<polygon points="${X(first.k).toFixed(1)},${H - B} ${tl} ${X(last.k).toFixed(1)},${H - B}" fill="url(#wgrad)"/>` : '';
-  const dots = pts.map((w, i) => `<circle cx="${X(w[0]).toFixed(1)}" cy="${Y(toU(w[1])).toFixed(1)}" r="${pts.length > 60 ? 2.2 : 3.4}" class="wdot ${i === pts.length - 1 ? 'last' : ''}"/>`).join('');
-  const goalLine = goal == null ? '' : goalIn ? `<line x1="${L}" x2="${W - R}" y1="${Y(goal).toFixed(1)}" y2="${Y(goal).toFixed(1)}" class="wgoal"/><text x="${W - R - 2}" y="${(Y(goal) - 5).toFixed(1)}" class="wgl">Goal ${tickLbl(goal)}</text>`
-    : `<text x="${L + 6}" y="${goal < lo ? H - B - 6 : Tp + 12}" class="wgl" style="text-anchor:start">Goal ${tickLbl(goal)} ${goal < lo ? '↓' : '↑'}</text>`;
-  // Data for the finger-scrub tooltip.
-  ui.wc = { pts: pts.map(w => { const d = tr.find(x => x.k === w[0]); return { k: w[0], x: X(w[0]), y: Y(toU(w[1])), w: w[1], t: d ? d.t : null }; }), W, H, B, Tp, trend: showTrend };
-  return `<div class="wchart" style="aspect-ratio:${W}/${H}">
-    <svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Weight chart, ${pts.length} weigh-ins">
-      <defs><linearGradient id="wgrad" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="var(--ring)" stop-opacity=".22"/><stop offset="1" stop-color="var(--ring)" stop-opacity="0"/></linearGradient></defs>
-      ${grid}${goalLine}${area}
-      ${showTrend ? `<polyline points="${tl}" class="wtrend"/>` : `<polyline points="${tl}" class="wtrend thin"/>`}
-      ${dots}${xs}
-      <line id="wcur" x1="0" x2="0" y1="${Tp}" y2="${H - B}" class="wcur" style="display:none"/><circle id="wsel" r="6" class="wsel" style="display:none"/>
-      <rect x="${L}" y="0" width="${W - L}" height="${H}" fill="transparent" class="whit"/>
-    </svg><div class="wtip" id="wtip" hidden></div></div>
-    <div class="wlegend"><span><i class="lg-dot"></i>Weigh-ins</span>${showTrend ? '<span><i class="lg-line"></i>Trend</span><span class="lg-note">smooths out day-to-day water swings</span>' : ''}</div>
+  const line = (c.line && c.line.length > 1 ? c.line : pts).map(x => X(x[0]).toFixed(1) + ',' + Y(x[1]).toFixed(1)).join(' ');
+  const lp = c.line && c.line.length > 1 ? c.line : pts;
+  const area = lp.length > 1 ? `<polygon points="${X(lp[0][0]).toFixed(1)},${H - B} ${line} ${X(lp[lp.length - 1][0]).toFixed(1)},${H - B}" fill="url(#g_${id})"/>` : '';
+  const dots = pts.map((x, i) => `<circle cx="${X(x[0]).toFixed(1)}" cy="${Y(x[1]).toFixed(1)}" r="${pts.length > 60 ? 2.2 : 3.4}" class="wdot ${i === pts.length - 1 ? 'last' : ''}"/>`).join('');
+  const goal = c.goal == null ? '' : goalIn ? `<line x1="${L}" x2="${W - R}" y1="${Y(c.goal).toFixed(1)}" y2="${Y(c.goal).toFixed(1)}" class="wgoal"/><text x="${W - R - 2}" y="${(Y(c.goal) - 5).toFixed(1)}" class="wgl">${c.goalLbl}</text>`
+    : `<text x="${L + 6}" y="${c.goal < lo ? H - B - 6 : Tp + 12}" class="wgl" style="text-anchor:start">${c.goalLbl} ${c.goal < lo ? '↓' : '↑'}</text>`;
+  (ui.charts || (ui.charts = {}))[id] = { pts: pts.map((x, i) => ({ x: X(x[0]), y: Y(x[1]), i })), W, H, tip: c.tip };
+  return `<div class="wchart" data-chart="${id}" style="aspect-ratio:${W}/${H}">
+    <svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="${esc(c.label || 'Chart')}">
+      <defs><linearGradient id="g_${id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${c.col || 'var(--ring)'}" stop-opacity=".22"/><stop offset="1" stop-color="${c.col || 'var(--ring)'}" stop-opacity="0"/></linearGradient></defs>
+      ${grid}${goal}${area}<polyline points="${line}" class="wtrend ${c.line && c.line.length > 1 ? '' : 'thin'}" style="${c.ink ? 'stroke:' + c.ink : ''}"/>${dots}${xs}
+      <line x1="0" x2="0" y1="${Tp}" y2="${H - B}" class="wcur" style="display:none"/><circle r="6" class="wsel" style="display:none;${c.ink ? 'fill:' + c.ink : ''}"/>
+    </svg><div class="wtip" hidden></div></div>`;
+}
+function weightChart(keys) {
+  const ws = T.weightsSorted(), p = S.state.profile, units = p.units, today = S.todayKey();
+  if (ws.length < 2) return `<div class="wempty">${svg('<path d="M3 17l5-5 4 3 8-8"/><path d="M15 7h5v5"/>', { s: 26, w: 2 })}<div><b>Your trend appears after two weigh-ins.</b><div class="small muted">Weigh yourself at the same time each day, ideally in the morning, for the cleanest line. Got a smart scale? You can import its export file at the bottom of this page.</div></div></div>`;
+  const tr = T.weightTrend();
+  let from = keys[0] < ws[0][0] ? S.addDays(ws[0][0], -1) : keys[0], note = '';
+  if (ws.filter(w => w[0] >= from).length < 2) { from = ws[ws.length - 2][0]; note = 'Not enough weigh-ins in this range, showing since ' + S.longDate(from).replace(/^\w+ /, ''); }
+  const pts = ws.filter(w => w[0] >= from && w[0] <= today), showTrend = ws.length >= 3;
+  const trw = showTrend ? tr.filter(d => d.k >= from && d.k <= today) : [];
+  const steps = units === 'metric' ? [0.2, 0.5, 1, 2, 5, 10, 20] : units === 'us' ? [0.5, 1, 2, 5, 10, 20, 50] : [1, 2, 7, 14, 28, 56];
+  const html = lineChart({ id: 'weight', label: 'Weight chart, ' + pts.length + ' weigh-ins', from, to: today, pts: pts.map(w => [w[0], toU(w[1])]), line: trw.map(d => [d.k, toU(d.t)]),
+    steps, minSpan: units === 'metric' ? 1 : 2, left: units === 'uk' ? 46 : 36, unit: units === 'uk' ? '' : wU(), tick: tickLbl,
+    goal: p.gkg ? toU(p.gkg) : null, goalLbl: p.gkg ? 'Goal ' + tickLbl(toU(p.gkg)) : '',
+    tip: i => { const w = pts[i], d = tr.find(x => x.k === w[0]); return `<span class="d">${S.longDate(w[0])}</span><b>${wFmt(w[1])}</b>${showTrend && d ? `<span class="t">trend ${wFmt(d.t)}</span>` : ''}`; } });
+  return html + `<div class="wlegend"><span><i class="lg-dot"></i>Weigh-ins</span>${showTrend ? '<span><i class="lg-line"></i>Trend</span><span class="lg-note">smooths out day-to-day water swings</span>' : ''}</div>
     ${note ? `<div class="small muted" style="margin-top:-4px">${note}</div>` : ''}`;
 }
-// The numbers that matter, under the chart.
+/* ---------- smart-scale import ---------- */
+function onScaleFile(file) {
+  if (!file) return;
+  const rd = new FileReader();
+  rd.onload = () => {
+    const res = BD.parseScaleCsv(rd.result);
+    if (res.error) { toast('Couldn\'t import that file', res.error + ' Export a CSV from your scale\'s app and try again.'); return; }
+    sheet = { type: 'bimport', anim: true, res, pick: 'first', clash: 'mine', name: file.name }; pad = null; renderOverlay();
+  };
+  rd.onerror = () => toast('Couldn\'t read that file');
+  rd.readAsText(file);
+}
+function scaleImportSheet() {
+  const s = sheet, days = BD.perDay(s.res.rows, s.pick), ks = Object.keys(days).sort(), have = new Set(S.state.weights.map(w => w[0]));
+  const clash = ks.filter(k => have.has(k)).length, multi = s.res.rows.length - ks.length, before = Object.keys(S.state.body || {}).filter(k => days[k]).length;
+  const opt = (k, v, l, sub) => `<button type="button" class="opt press ${s[k] === v ? 'on' : ''}" data-a="bimpick" data-k="${k}" data-v="${v}"><b>${l}</b><span>${sub}</span></button>`;
+  const short = k => S.parseKey(k).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+  return `<div class="sheet ${s.anim ? 'anim' : ''}" role="dialog" aria-label="Import scale data"><div class="grab"></div>
+    <div class="row" style="gap:12px"><div class="bim-ic">${svg('<rect x="3" y="4" width="18" height="16" rx="4"/><path d="M8 9a4 4 0 0 1 8 0"/><path d="M12 9l1.5-2"/>', { s: 24, w: 2 })}</div><div class="grow" style="min-width:0"><h3 style="margin:0">Import from your scale</h3><div class="small muted ell">${esc(s.name)}</div></div></div>
+    <div class="bim-sum"><div><b>${fmt(s.res.rows.length)}</b><span>readings</span></div><div><b>${ks.length}</b><span>days</span></div><div><b>${s.res.found.length + 1}</b><span>measures</span></div></div>
+    <div class="small" style="font-weight:600;color:var(--ink2);margin-top:-4px">${short(ks[0])} – ${short(ks[ks.length - 1])}${s.res.people.length === 1 ? ' · ' + esc(s.res.people[0]) : ''}</div>
+    <div class="bim-tags">${['Weight'].concat(s.res.found.map(k => BD.METRICS[k].name)).map(n => `<span>${esc(n)}</span>`).join('')}</div>
+    ${s.res.people.length > 1 ? `<div class="fixnote"><span>This file has readings for ${s.res.people.length} people (${s.res.people.map(esc).join(', ')}). They'll all be imported, so export just your own if you can.</span></div>` : ''}
+    ${multi > 0 ? `<div class="field"><span class="label">${multi} day${multi > 1 ? 's have' : ' has'} more than one reading. Use…</span><div class="optcol">${opt('pick', 'first', 'The first of the day', 'Usually your morning weigh-in. The most consistent.')}${opt('pick', 'avg', 'The day\'s average', 'Smooths out morning vs evening.')}${opt('pick', 'latest', 'The last of the day', '')}</div></div>` : ''}
+    ${clash ? `<div class="field"><span class="label">You already logged a weight on ${clash} of these days</span><div class="optcol">${opt('clash', 'mine', 'Keep mine', 'Only add the scale\'s weight on days you didn\'t log.')}${opt('clash', 'scale', 'Use the scale\'s', 'Replace those days with the scale reading.')}</div></div>` : ''}
+    ${before ? `<div class="small muted">${before} of these days were imported before and will be updated.</div>` : ''}
+    <div class="row" style="gap:8px"><button type="button" class="btn quiet press" data-a="close">Cancel</button><button type="button" class="btn press" data-a="bimdo">Import ${ks.length} days</button></div></div>`;
+}
+function doScaleImport() {
+  const s = sheet, days = BD.perDay(s.res.rows, s.pick), b = S.state.body || (S.state.body = {});
+  let added = 0, replaced = 0;
+  Object.keys(days).forEach(k => {
+    const r = days[k], rec = { t: Math.round(r.min) };
+    ['kg'].concat(BD.ORDER).forEach(m => { if (r[m] != null) rec[m] = Math.round(r[m] * 100) / 100; });
+    if (rec.fatkg == null && rec.fat != null) rec.fatkg = Math.round(rec.kg * rec.fat) / 100; // fat mass from %
+    if (rec.lean == null && rec.fatkg != null) rec.lean = Math.round((rec.kg - rec.fatkg) * 100) / 100;
+    b[k] = rec;
+    const i = S.state.weights.findIndex(w => w[0] === k), kg = Math.round(r.kg * 10) / 10;
+    if (i < 0) { S.state.weights.push([k, kg]); added++; } else if (s.clash === 'scale') { S.state.weights[i] = [k, kg]; replaced++; }
+  });
+  S.save(); closeSheet(true); ui.dash.bm = null;
+  if (ui.view !== 'dash') go('dash'); else render();
+  toast('Scale data imported', Object.keys(days).length + ' days of body composition' + (added ? ' · ' + added + ' weigh-ins added' : '') + (replaced ? ' · ' + replaced + ' replaced' : '') + '.', 'good');
+}
+// Dashboard card, only shown once something has been imported.
+function bodyCard(keys) {
+  const p = S.state.profile, avail = BD.ORDER.filter(m => BD.series(m).length >= 1);
+  if (!avail.length) return '';
+  const m = avail.indexOf(ui.dash.bm) >= 0 ? ui.dash.bm : avail[0], M = BD.METRICS[m], today = S.todayKey();
+  const all = BD.series(m), b = S.state.body, bk = Object.keys(b).sort(), last = b[bk[bk.length - 1]];
+  let from = keys[0] < all[0][0] ? S.addDays(all[0][0], -1) : keys[0], pts = all.filter(x => x[0] >= from);
+  let note = '';
+  if (pts.length < 2 && all.length >= 2) { from = S.addDays(all[Math.max(0, all.length - 8)][0], -1); pts = all.filter(x => x[0] >= from); note = 'Not enough readings in this range, showing the latest ' + pts.length + '.'; }
+  const mass = M.mass, units = p.units, conv = v => mass && units !== 'metric' ? v * S.LB : v, u = mass ? (units === 'metric' ? 'kg' : 'lb') : M.unit;
+  const fv = v => (M.dec ? g1(v) : fmt(v)) + (u === '%' ? '%' : u ? ' ' + u : '');
+  const sm = BD.smooth(pts), ch = BD.change(pts), age = p.dob ? S.ageOf(p.dob) : p.age, band = BD.healthyBand(m, p.sex, age);
+  const cur = pts.length ? pts[pts.length - 1][1] : all[all.length - 1][1];
+  const chCol = ch == null || Math.abs(ch) < (M.dec ? 0.1 : 1) || !M.good ? 'var(--ink2)' : (ch > 0) === (M.good > 0) ? 'var(--accent-ink)' : 'var(--over-ink)';
+  const RW = { week: 'this week', month: 'in 30 days', m3: 'in 3 months', year: 'in a year', all: 'overall' }[ui.dash.range];
+  const steps = M.step || (u === '%' ? [0.2, 0.5, 1, 2, 5, 10] : mass && units !== 'metric' ? [0.5, 1, 2, 5, 10, 20] : [0.2, 0.5, 1, 2, 5, 10, 20]);
+  const chart = pts.length >= 2 ? lineChart({ id: 'body', label: M.name + ' chart', from, to: today, pts: pts.map(x => [x[0], conv(x[1])]), line: pts.length >= 5 ? sm.map(x => [x[0], conv(x[1])]) : null,
+    steps, minSpan: M.dec ? 1 : 2, unit: u === 'kcal' ? '' : u, tick: v => M.dec && steps[0] < 1 ? g1(v) : fmt(v), band, col: 'var(--prot)', ink: 'var(--prot)',
+    tip: i => { const x = pts[i], s2 = sm[i]; return `<span class="d">${S.longDate(x[0])}</span><b>${fv(conv(x[1]))}</b>${pts.length >= 5 ? `<span class="t">average ${fv(conv(s2[1]))}</span>` : ''}`; } }) : `<div class="small muted">One reading so far.</div>`;
+  // What the weight change was made of, over the chosen range.
+  let split = '';
+  const fk = BD.series('fatkg').filter(x => x[0] >= from), lk = BD.series('lean').filter(x => x[0] >= from);
+  if (fk.length >= 6 && lk.length >= 6) {
+    const dF = BD.change(fk), dL = BD.change(lk), dW = dF + dL, wd = v => (v < 0 ? '−' : '+') + wDelta(Math.abs(v));
+    if (Math.abs(dW) >= 0.2 || Math.abs(dF) >= 0.2) {
+      const tot = Math.abs(dF) + Math.abs(dL) || 1;
+      split = `<div class="bsplit"><div class="row" style="justify-content:space-between"><span class="small" style="font-weight:800">Your weight change ${RW}</span><b style="font-size:15px">${wd(dW)}</b></div>
+        <div class="bsbar"><i style="flex:${Math.abs(dF) / tot};background:var(--fat)"></i><i style="flex:${Math.abs(dL) / tot};background:var(--prot)"></i></div>
+        <div class="bslegend"><span><i class="kdot" style="background:var(--fat)"></i>Fat <b>${wd(dF)}</b></span><span><i class="kdot" style="background:var(--prot)"></i>Lean: muscle, water, bone <b>${wd(dL)}</b></span></div>
+        <div class="small muted">${dF < -0.2 && dL > -0.2 ? 'Losing fat while holding on to lean mass. That\'s the best kind of progress.' : dF < 0 && dL < 0 && Math.abs(dL) > Math.abs(dF) ? 'More of the drop is lean mass than fat. Plenty of protein and some strength training help protect muscle.' : dF > 0.2 && dL <= 0.2 ? 'The gain is mostly fat. Worth checking how calories have been tracking.' : dL > 0.2 && dF <= 0.2 ? 'Gaining lean mass without adding fat. Nice.' : 'Small changes either way. Trends over a few weeks tell you more.'}</div></div>`;
+    }
+  }
+  // Latest breakdown of your weight.
+  let comp = '';
+  if (last && last.fatkg != null && last.kg) {
+    const fat = last.fatkg, bone = last.bone || 0, mus = last.muscle != null ? Math.max(0, last.muscle - 0) : null, other = Math.max(0, last.kg - fat - (mus || 0) - (mus != null ? bone : 0));
+    const parts = mus != null ? [['Fat', fat, 'var(--fat)'], ['Muscle', mus, 'var(--prot)'], ['Bone', bone, 'var(--ink3)'], ['Other', other, 'var(--line2)']] : [['Fat', fat, 'var(--fat)'], ['Lean', last.kg - fat, 'var(--prot)']];
+    const ps = parts.filter(x => x[1] > 0.4);
+    comp = `<div class="bcomp"><div class="row" style="justify-content:space-between"><span class="small" style="font-weight:800">What your ${wFmt(last.kg)} is made of</span><span class="small muted">latest</span></div>
+      <div class="bsbar tall">${ps.map(x => `<i style="flex:${x[1]};background:${x[2]}"></i>`).join('')}</div>
+      <div class="bclegend">${ps.map(x => `<span><i class="kdot" style="background:${x[2]}"></i>${x[0]} <b>${wDelta(x[1])}</b> <em>${Math.round(x[1] / last.kg * 100)}%</em></span>`).join('')}</div></div>`;
+  }
+  const inBand = band && cur >= band[0] && cur <= band[1];
+  return `<div class="card rise bodycard" style="display:flex;flex-direction:column;gap:12px">
+    <div class="row" style="align-items:flex-start;gap:8px"><div class="grow"><div style="font-size:16px;font-weight:800">Body composition</div><div class="small muted">From your scale · last reading ${S.prettyDate(bk[bk.length - 1])}</div></div>
+      <button type="button" class="iconbtn ghost" data-a="bmenu" aria-label="Scale data options" aria-expanded="${!!ui.dash.bmenu}" style="width:36px;height:36px">${svg('<circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/>', { s: 18, w: 2 })}</button></div>
+    ${ui.dash.bmenu ? `<div class="bmenu"><button type="button" class="press" data-a="scaleimport">${svg('<path d="M12 3v12"/><path d="M7 10l5 5 5-5"/><path d="M5 21h14"/>', { s: 16, w: 2.4 })}Import a newer file</button><button type="button" class="press dang" data-a="bremove">${svg('<path d="M4 7h16"/><path d="M9 7V4h6v3"/><path d="M6 7l1 13h10l1-13"/>', { s: 16, w: 2.2 })}Remove scale data</button></div>` : ''}
+    <div class="bchips" role="tablist">${avail.map(k => `<button type="button" role="tab" class="pill ${k === m ? 'on' : ''}" aria-selected="${k === m}" data-a="bmetric" data-v="${k}">${BD.METRICS[k].short}</button>`).join('')}</div>
+    <div class="row" style="align-items:flex-end;gap:10px"><div class="grow"><div class="small muted" style="font-weight:700">${M.name}</div><div class="bval">${(M.dec ? g1(conv(cur)) : fmt(conv(cur)))}<small>${u === '%' ? '%' : u ? ' ' + u : ''}</small></div></div>
+      <div style="text-align:right">${ch == null ? '' : `<div class="small" style="font-weight:800;color:${chCol}">${Math.abs(ch) < (M.dec ? 0.05 : 0.5) ? 'Steady' : (ch < 0 ? '▼ ' : '▲ ') + (M.dec ? g1(Math.abs(conv(ch))) : fmt(Math.abs(ch))) + (u === '%' ? ' pts' : u ? ' ' + u : '')} <span style="font-weight:600;color:var(--ink3)">${RW}</span></div>`}
+      ${band ? `<div class="small" style="font-weight:700;color:${inBand ? 'var(--accent-ink)' : 'var(--warn-ink)'}">${inBand ? 'In the healthy range' : cur > band[1] ? (cur - band[1] <= (band[1] - band[0]) * 0.15 ? 'Just above' : 'Above') + ' the healthy range' : 'Below the healthy range'}</div>` : ''}</div></div>
+    ${chart}
+    <div class="wlegend"><span><i class="lg-dot"></i>Readings</span>${pts.length >= 5 ? '<span><i class="lg-line" style="background:var(--prot)"></i>Average of 5</span>' : ''}${band ? `<span class="lg-note"><i class="lg-band"></i>${BD.bandNote(m)}</span>` : ''}</div>
+    ${note ? `<div class="small muted" style="margin-top:-4px">${note}</div>` : ''}
+    ${split}${comp}
+    <div class="small muted" style="font-size:11.5px">Smart scales estimate body make-up from a tiny electrical current, so readings move with hydration and time of day. Follow the average line over weeks, not single days.</div>
+  </div>`;
+}
 function weightStats() {
   const ws = T.weightsSorted(), p = S.state.profile; if (ws.length < 3) return '';
   const tr = T.weightTrend(), now = tr[tr.length - 1].t, rate = T.trendRate(tr, 28), losing = p.gkg < p.startKg;
@@ -1422,21 +1529,20 @@ function weightStats() {
   const tile = (lbl, val, sub, col) => `<div class="wstat"><span class="lbl">${lbl}</span><b style="${col ? 'color:' + col : ''}">${val}</b><span class="sub">${sub}</span></div>`;
   return `<div class="wstats">${tile('Trend', wFmt(now), 'your real weight, minus the noise')}${tile('Pace', rateTxt, 'last 4 weeks', rate == null || Math.abs(rate) < 0.05 ? '' : good(rate) ? 'var(--accent-ink)' : 'var(--over-ink)')}${tile('To goal', toGo == null ? '—' : Math.abs(toGo) < 0.3 ? 'Reached' : wDelta(Math.abs(toGo)) + ' to go', eta)}</div>`;
 }
-function wTip(px) {
-  const c = ui.wc, tip = document.getElementById('wtip'); if (!c || !tip || !c.pts.length) return;
-  const svgEl = tip.previousElementSibling, r = svgEl.getBoundingClientRect(), sx = (px - r.left) / r.width * c.W;
+function chartTip(box, px) {
+  const c = ui.charts && ui.charts[box.dataset.chart], tip = box.querySelector('.wtip'); if (!c || !tip || !c.pts.length) return;
+  const r = box.querySelector('svg').getBoundingClientRect(), sx = (px - r.left) / r.width * c.W;
   let best = c.pts[0]; c.pts.forEach(pt => { if (Math.abs(pt.x - sx) < Math.abs(best.x - sx)) best = pt; });
-  const cur = document.getElementById('wcur'), sel = document.getElementById('wsel');
+  const cur = box.querySelector('.wcur'), sel = box.querySelector('.wsel');
   cur.setAttribute('x1', best.x); cur.setAttribute('x2', best.x); cur.style.display = ''; sel.setAttribute('cx', best.x); sel.setAttribute('cy', best.y); sel.style.display = '';
-  tip.innerHTML = `<span class="d">${S.longDate(best.k)}</span><b>${wFmt(best.w)}</b>${c.trend && best.t != null ? `<span class="t">trend ${wFmt(best.t)}</span>` : ''}`;
-  tip.hidden = false;
+  tip.innerHTML = c.tip(best.i); tip.hidden = false;
   const left = best.x / c.W * r.width, tw = tip.offsetWidth;
   tip.style.left = clamp(left - tw / 2, 0, r.width - tw) + 'px'; tip.style.top = Math.max(0, best.y / c.H * r.height - tip.offsetHeight - 12) + 'px';
 }
-function wTipOff() { ['wcur', 'wsel'].forEach(id => { const e = document.getElementById(id); if (e) e.style.display = 'none'; }); const t = document.getElementById('wtip'); if (t) t.hidden = true; }
-document.addEventListener('pointerdown', e => { const h = e.target.closest && e.target.closest('.wchart'); if (h) { ui.wDrag = true; wTip(e.clientX); } else wTipOff(); });
-document.addEventListener('pointermove', e => { if (ui.wDrag || (e.pointerType === 'mouse' && e.target.closest && e.target.closest('.wchart'))) wTip(e.clientX); });
-['pointerup', 'pointercancel'].forEach(t => document.addEventListener(t, () => { ui.wDrag = false; }));
+function chartTipOff() { document.querySelectorAll('.wchart').forEach(b => { b.querySelectorAll('.wcur, .wsel').forEach(e => { e.style.display = 'none'; }); const t = b.querySelector('.wtip'); if (t) t.hidden = true; }); }
+document.addEventListener('pointerdown', e => { const h = e.target.closest && e.target.closest('.wchart'); chartTipOff(); if (h) { ui.chartDrag = h; chartTip(h, e.clientX); } });
+document.addEventListener('pointermove', e => { const h = ui.chartDrag || (e.pointerType === 'mouse' && e.target.closest && e.target.closest('.wchart')); if (h) chartTip(h, e.clientX); });
+['pointerup', 'pointercancel'].forEach(t => document.addEventListener(t, () => { ui.chartDrag = null; }));
 
 function ratingsCard(keys) {
   const R = T.foodReport(keys), RW = { week: 'this week', month: 'in the last 30 days', m3: 'in the last 3 months', year: 'in the last year', all: 'since you started' }[ui.dash.range];
@@ -1479,8 +1585,10 @@ VIEWS.dash = () => {
         ${weightStats()}
         <button type="button" class="btn outline press" data-a="logweight" style="height:46px;font-size:14px">${I.plus({ s: 16, w: 2.6 })}Log today's weight</button>
         ${weighList()}</div>
+      ${BD.hasBody() ? bodyCard(keys) : ''}
       ${ratingsCard(keys)}
       ${waterOn() ? `<div class="card rise row" style="gap:14px">${cupSvg(true)}<div class="grow"><div class="h2">Water</div><div class="small muted">${g1(cups.reduce((a, b) => a + b, 0) / 7)} cups a day this week · goal hit ${hit} of 7 days</div></div></div>` : ''}
+      <button type="button" class="quietlink" data-a="scaleimport">${svg('<path d="M12 3v12"/><path d="M7 10l5 5 5-5"/><path d="M5 21h14"/>', { s: 13, w: 2.4 })}Import data from a smart scale</button>
     </div>${nav('dash')}</div>`;
 };
 function weighList() {
@@ -1701,7 +1809,7 @@ function onRestoreFile(file) {
   rd.onerror = () => toast('Couldn\'t read that file');
   rd.readAsText(file);
 }
-document.addEventListener('change', e => { if (e.target && e.target.dataset && e.target.dataset.ocol) { A.ocol({ k: e.target.dataset.ocol, v: e.target.value }); return; } if (e.target && e.target.id === 'restorefile') { onRestoreFile(e.target.files[0]); e.target.value = ''; } });
+document.addEventListener('change', e => { if (e.target && e.target.dataset && e.target.dataset.ocol) { A.ocol({ k: e.target.dataset.ocol, v: e.target.value }); return; } if (e.target && e.target.id === 'scalefile') { onScaleFile(e.target.files[0]); e.target.value = ''; return; } if (e.target && e.target.id === 'restorefile') { onRestoreFile(e.target.files[0]); e.target.value = ''; } });
 
 /* ================= SWIPE TO DELETE ================= */
 let sw = null, swipeJustEnded = false;
@@ -1938,6 +2046,12 @@ const A = {
   scan: () => { ui.scanFor = null; openScanner(); },
   ingscan: () => { ui.scanFor = 'recipe'; openScanner(); },
   nearpct: d => { const st = S.state.settings; st.nearPct = clamp(nearPct() + +d.d, 0, 30); S.save(); render(); },
+  scaleimport: () => { const el = document.getElementById('scalefile'); if (el) el.click(); },
+  bimpick: d => { sheet[d.k] = d.v; renderOverlay(true); },
+  bimdo: () => doScaleImport(),
+  bmetric: (d, el) => { glideFrom(el); ui.dash.bm = d.v; render(); },
+  bmenu: () => { ui.dash.bmenu = !ui.dash.bmenu; render(); },
+  bremove: () => confirmSheet('Remove scale data?', 'Deletes the body-composition readings you imported (' + Object.keys(S.state.body || {}).length + ' days). Your weigh-ins stay.', 'Remove', () => { delete S.state.body; ui.dash.bmenu = false; S.save(); render(); toast('Scale data removed'); }, true),
   warnpct: d => { const st = S.state.settings; st.warnPct = clamp(warnPct() + +d.d, 0, 50); S.save(); render(); },
   ocol: d => { const st = S.state.settings; st[d.k] = d.v || null; S.save(); applyOverColours(); render(); },
   ocolreset: () => { const st = S.state.settings; delete st.warnCol; delete st.overCol; delete st.warnPct; delete st.nearCol; delete st.nearPct; S.save(); applyOverColours(); render(); toast('Back to the standard colours'); },
@@ -2280,6 +2394,7 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) { co
 
 /* ================= START ================= */
 (() => { const l = document.createElement('input'); l.type = 'file'; l.id = 'labelfile'; l.accept = 'image/*'; l.hidden = true; document.body.appendChild(l); l.addEventListener('change', () => { if (l.files && l.files[0]) scanLabel(l.files[0]); }); })();
+(() => { const f = document.createElement('input'); f.type = 'file'; f.id = 'scalefile'; f.accept = '.csv,text/csv,text/plain,text/comma-separated-values'; f.hidden = true; document.body.appendChild(f); })();
 (() => { const f = document.createElement('input'); f.type = 'file'; f.id = 'restorefile'; f.accept = 'application/json,.json'; f.hidden = true; document.body.appendChild(f); })();
 applyTheme();
 if (!S.state.profile) startSetup();
