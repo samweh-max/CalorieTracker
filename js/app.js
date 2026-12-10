@@ -212,7 +212,11 @@ function maxDay() { return S.addDays(S.todayKey(), PLAN_DAYS); }
 // Calories: up to 10% over is "just over" (amber); beyond that is red.
 function warnPct() { const v = (S.state.settings || {}).warnPct; return v == null ? 10 : v; }
 function overLevel(cur, tgt) { return cur <= tgt ? null : cur <= tgt * (1 + warnPct() / 100) ? 'warn' : 'over'; }
+// "Nearly there": the last stretch before your calories (0 = off).
+function nearPct() { const v = (S.state.settings || {}).nearPct; return v == null ? 10 : v; }
+function nearLevel(cur, tgt) { const n = nearPct(); return n > 0 && cur <= tgt && cur >= tgt * (1 - n / 100) && cur > 0 ? 'near' : null; }
 // Your own "just over" and "well over" colours. Lighter and darker shades are worked out for the current theme.
+const NEAR_SW = ['#0EA5E9', '#14B8A6', '#84CC16', '#EAB308', '#8B5CF6', '#64748B'];
 const WARN_SW = ['#F59E0B', '#F97316', '#EAB308', '#EC4899', '#8B5CF6', '#0EA5E9'];
 const OVER_SW = ['#DC2626', '#BE123C', '#EA580C', '#7C3AED', '#C026D3', '#475569'];
 function hexMix(a, b, t) { const p = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16)); const x = p(a), y = p(b); return '#' + x.map((v, i) => Math.round(v + (y[i] - v) * t).toString(16).padStart(2, '0')).join(''); }
@@ -222,7 +226,7 @@ function applyOverColours() {
   const set = (name, col) => { if (!col) { ['', '-light', '-soft', '-ink', '-ink2', '-bar'].forEach(s => r.removeProperty('--' + name + s)); return; }
     r.setProperty('--' + name, col); r.setProperty('--' + name + '-light', hexMix(col, bg, dark ? 0.62 : 0.68)); r.setProperty('--' + name + '-soft', hexMix(col, bg, dark ? 0.8 : 0.88));
     r.setProperty('--' + name + '-ink', hexMix(col, ink, dark ? 0.35 : 0.22)); r.setProperty('--' + name + '-ink2', hexMix(col, ink, dark ? 0.5 : 0.4)); r.setProperty('--' + name + '-bar', hexMix(col, bg, 0.15)); };
-  set('warn', st.warnCol); set('over', st.overCol);
+  set('warn', st.warnCol); set('over', st.overCol); set('near', st.nearCol);
 }
 const colHex = v => { const c = getComputedStyle(document.documentElement).getPropertyValue(v).trim(); return /^#[0-9a-f]{6}$/i.test(c) ? c : null; };
 // The serving you used last time becomes the default next time.
@@ -348,7 +352,7 @@ VIEWS.today = () => {
   const wk = weekKeys(k);
   const streak = S.streak();
   const buddyLine = buddyOn() ? BU.lineFor(buddyMood(d, plan, isToday), ui.buddySeed + parseInt(k.slice(-2), 10), S.state.profile.sex, buddyCtx(d, plan, isToday)) : '';
-  const HEX = { 'var(--warn)': (S.state.settings.warnCol || '#F59E0B'), 'var(--prot)': '#6366F1', 'var(--carb)': '#F97316', 'var(--fat)': '#EAB308', 'var(--fib)': '#10B981', 'var(--over)': (S.state.settings.overCol || '#DC2626') };
+  const HEX = { 'var(--near)': (S.state.settings.nearCol || '#0EA5E9'), 'var(--warn)': (S.state.settings.warnCol || '#F59E0B'), 'var(--prot)': '#6366F1', 'var(--carb)': '#F97316', 'var(--fat)': '#EAB308', 'var(--fib)': '#10B981', 'var(--over)': (S.state.settings.overCol || '#DC2626') };
   // A little over = "just over" colour on the number, bar keeps its colour. Past your limit = "well over" bar.
   const bar = (nm, cur, tgt, col) => { const ml = nm === 'Protein' || nm === 'Fibre' ? null : cur > tgt * (1 + Math.max(warnPct(), 0) / 100) ? 'over' : cur > tgt * 1.02 ? 'warn' : null;
     const c = ml === 'over' ? 'var(--over)' : col, w = clamp(cur / tgt * 100, 0, 100).toFixed(1) + '%', grow = ui.barsPrev[nm] !== w;
@@ -370,7 +374,7 @@ VIEWS.today = () => {
   const dayDot = key => {
     const dd = S.peekDay(key); if (!dd.entries.length && !dd.done) return 'transparent';
     if (!dd.done) return 'var(--dim)';
-    const l = overLevel(S.totals(dd.entries).kcal, plan.kcal); return l === 'over' ? 'var(--over)' : l === 'warn' ? 'var(--warn)' : 'var(--ring)';
+    const kc = S.totals(dd.entries).kcal, l = overLevel(kc, plan.kcal); return l === 'over' ? 'var(--over)' : l === 'warn' ? 'var(--warn)' : nearLevel(kc, plan.kcal) ? 'var(--near)' : 'var(--ring)';
   };
   return `<div class="screen">
     <div class="top ${buddyOn() ? 'withbuddy' : ''}">${buddyOn() ? buddyHtml(d, plan, isToday) : ''}<div class="grow" style="min-width:0">${buddyOn() ? `<div class="bubslot"><div class="bubble" id="bubble">${esc(buddyLine)}</div></div>` : ''}<div class="kicker ell">${isToday ? greet : future ? 'Planning ahead' : 'Looking back'}</div><h1>samslimmer</h1></div>
@@ -384,9 +388,9 @@ VIEWS.today = () => {
       <div class="card rise">
         <div class="ringwrap"><svg width="184" height="184" viewBox="0 0 220 220" role="img" aria-label="${fmt(t.kcal)} of ${fmt(plan.kcal)} calories">
           <circle cx="110" cy="110" r="96" fill="none" stroke="var(--ring-track)" stroke-width="20"/>
-          <circle class="prog" id="ring" cx="110" cy="110" r="96" fill="none" stroke="${over ? ocl : 'var(--ring)'}" stroke-width="20" stroke-linecap="round" stroke-dasharray="603.2" stroke-dashoffset="${ui.ringPrev}" transform="rotate(-90 110 110)" data-off="${(603.2 * (1 - clamp(t.kcal / plan.kcal, 0, 1))).toFixed(1)}"/>
+          <circle class="prog" id="ring" cx="110" cy="110" r="96" fill="none" stroke="${over ? ocl : nearLevel(t.kcal, plan.kcal) ? 'var(--near)' : 'var(--ring)'}" stroke-width="20" stroke-linecap="round" stroke-dasharray="603.2" stroke-dashoffset="${ui.ringPrev}" transform="rotate(-90 110 110)" data-off="${(603.2 * (1 - clamp(t.kcal / plan.kcal, 0, 1))).toFixed(1)}"/>
           ${over ? `<circle class="prog lap" id="ring2" cx="110" cy="110" r="96" fill="none" stroke="${oc}" stroke-width="20" stroke-linecap="round" stroke-dasharray="603.2" stroke-dashoffset="${ui.ring2Prev != null ? ui.ring2Prev : 603.2}" transform="rotate(-90 110 110)" data-off="${(603.2 * (1 - clamp((t.kcal - plan.kcal) / plan.kcal, 0.012, 0.985))).toFixed(1)}"/>` : ''}</svg>
-          <div class="ringtext"><span class="k" ${lvl === 'warn' ? 'style="color:var(--warn-ink)"' : ''}>${over ? (lvl === 'warn' ? 'JUST OVER' : 'OVER BY') : future ? 'PLANNED · LEFT' : 'REMAINING'}</span><span class="n" style="color:${over ? oci : 'var(--ink)'}" data-count="${Math.abs(left)}">${fmt(Math.abs(left))}</span><span class="small muted">${fmt(t.kcal)} of ${fmt(plan.kcal)} kcal</span></div></div>
+          <div class="ringtext"><span class="k" ${lvl === 'warn' ? 'style="color:var(--warn-ink)"' : !over && nearLevel(t.kcal, plan.kcal) ? 'style="color:var(--near-ink)"' : ''}>${over ? (lvl === 'warn' ? 'JUST OVER' : 'OVER BY') : future ? 'PLANNED · LEFT' : nearLevel(t.kcal, plan.kcal) ? 'NEARLY THERE' : 'REMAINING'}</span><span class="n" style="color:${over ? oci : 'var(--ink)'}" data-count="${Math.abs(left)}">${fmt(Math.abs(left))}</span><span class="small muted">${fmt(t.kcal)} of ${fmt(plan.kcal)} kcal</span></div></div>
         <div class="bars">${bar('Protein', t.p, plan.p, 'var(--prot)')}${bar('Carbs', t.c, plan.c, 'var(--carb)')}${bar('Fat', t.f, plan.f, 'var(--fat)')}${bar('Fibre', t.fib, plan.fib, 'var(--fib)')}</div>
         <div class="extras">Sugar ${g1(t.sug)} g · Sat fat ${g1(t.sat)} g · ${saltLbl()} ${saltTxt(t.salt)}</div>
       </div>
@@ -1328,17 +1332,21 @@ function streakCard() {
 
 // Me → how going over your calories looks.
 function overCard() {
-  const st = S.state.settings, wp = warnPct(), wc = st.warnCol || '#F59E0B', oc = st.overCol || '#DC2626';
+  const st = S.state.settings, wp = warnPct(), wc = st.warnCol || '#F59E0B', oc = st.overCol || '#DC2626', np = nearPct(), nc = st.nearCol || '#0EA5E9', kc = S.plan() ? S.plan().kcal : 2000;
   const sw = (k, list, cur) => `<div class="swrow">${list.map(c => `<button type="button" class="swatch press ${cur.toLowerCase() === c.toLowerCase() ? 'on' : ''}" data-a="ocol" data-k="${k}" data-v="${c}" style="background:${c}" aria-label="Colour ${c}" aria-pressed="${cur.toLowerCase() === c.toLowerCase()}"></button>`).join('')}
     <label class="swatch custom ${list.some(c => c.toLowerCase() === cur.toLowerCase()) ? '' : 'on'}" style="${list.some(c => c.toLowerCase() === cur.toLowerCase()) ? '' : 'background:' + cur}" aria-label="Pick any colour">${list.some(c => c.toLowerCase() === cur.toLowerCase()) ? svg('<path d="M12 5v14M5 12h14"/>', { s: 14, w: 2.6 }) : ''}<input type="color" data-ocol="${k}" value="${cur}"></label></div>`;
-  const prev = (lbl, c, txt) => `<div class="ovprev" style="border-color:${c}"><svg width="30" height="30" viewBox="0 0 30 30" aria-hidden="true"><circle cx="15" cy="15" r="11" fill="none" stroke="${c}" stroke-opacity=".3" stroke-width="5"/><circle cx="15" cy="15" r="11" fill="none" stroke="${c}" stroke-width="5" stroke-dasharray="${txt === 'warn' ? '20 100' : '52 100'}" transform="rotate(-90 15 15)" stroke-linecap="round"/></svg><span><b style="color:${c}">${lbl}</b></span></div>`;
-  return `<div class="card rise" style="display:flex;flex-direction:column;gap:12px"><div><div class="h2">Going over</div><div class="small muted">How Today shows a day that's gone past your calories. Carbs and fat bars follow the same rule.</div></div>
-    <div class="row"><span class="grow small" style="font-size:14px">Leeway</span><button type="button" class="step press" style="height:40px" data-a="warnpct" data-d="-5" aria-label="Lower" ${wp <= 0 ? 'disabled' : ''}>${I.minus({ s: 18, w: 2.8 })}</button><span style="width:70px;text-align:center;font-weight:800">${wp ? wp + '%' : 'Off'}</span><button type="button" class="step press" style="height:40px" data-a="warnpct" data-d="5" aria-label="Higher" ${wp >= 50 ? 'disabled' : ''}>${I.plus({ s: 18, w: 2.8 })}</button></div>
+  const prev = (lbl, c, txt) => `<div class="ovprev" style="border-color:${c}"><svg width="24" height="24" viewBox="0 0 30 30" aria-hidden="true"><circle cx="15" cy="15" r="11" fill="none" stroke="${c}" stroke-opacity=".3" stroke-width="5"/><circle cx="15" cy="15" r="11" fill="none" stroke="${c}" stroke-width="5" stroke-dasharray="${txt === 'near' ? '64 100' : txt === 'warn' ? '20 100' : '52 100'}" transform="rotate(-90 15 15)" stroke-linecap="round"/></svg><span><b style="color:${c}">${lbl}</b></span></div>`;
+  return `<div class="card rise" style="display:flex;flex-direction:column;gap:12px"><div><div class="h2">Nearly there &amp; going over</div><div class="small muted">The colours Today uses as you close in on your calories and go past them. Carbs and fat bars follow the "going over" rule.</div></div>
+    <div class="row"><span class="grow small" style="font-size:14px">Nearly there</span><button type="button" class="step press" style="height:40px" data-a="nearpct" data-d="-5" aria-label="Lower" ${np <= 0 ? 'disabled' : ''}>${I.minus({ s: 18, w: 2.8 })}</button><span style="width:70px;text-align:center;font-weight:800">${np ? np + '%' : 'Off'}</span><button type="button" class="step press" style="height:40px" data-a="nearpct" data-d="5" aria-label="Higher" ${np >= 30 ? 'disabled' : ''}>${I.plus({ s: 18, w: 2.8 })}</button></div>
+    ${np ? `<div class="small muted" style="margin-top:-6px">Turns this colour in the last ${fmt(kc * np / 100)} kcal before your ${fmt(kc)}.</div>
+    <div>${sw('nearCol', NEAR_SW, nc)}</div>` : ''}
+    <div style="height:1px;background:var(--line)"></div>
+    <div class="row"><span class="grow small" style="font-size:14px">Just over</span><button type="button" class="step press" style="height:40px" data-a="warnpct" data-d="-5" aria-label="Lower" ${wp <= 0 ? 'disabled' : ''}>${I.minus({ s: 18, w: 2.8 })}</button><span style="width:70px;text-align:center;font-weight:800">${wp ? wp + '%' : 'Off'}</span><button type="button" class="step press" style="height:40px" data-a="warnpct" data-d="5" aria-label="Higher" ${wp >= 50 ? 'disabled' : ''}>${I.plus({ s: 18, w: 2.8 })}</button></div>
     ${wp ? `<div class="small muted" style="margin-top:-6px">On a ${fmt(S.plan() ? S.plan().kcal : 2000)} kcal day that's up to ${fmt((S.plan() ? S.plan().kcal : 2000) * wp / 100)} kcal over before it turns to the "well over" colour.</div>
-    <div><div class="small" style="font-weight:800;margin-bottom:6px">Just over</div>${sw('warnCol', WARN_SW, wc)}</div>` : ''}
-    <div><div class="small" style="font-weight:800;margin-bottom:6px">Well over</div>${sw('overCol', OVER_SW, oc)}</div>
-    <div class="row" style="gap:8px">${wp ? prev('Just over', wc, 'warn') : ''}${prev('Over by', oc, 'over')}</div>
-    ${st.warnCol || st.overCol || st.warnPct != null ? `<button type="button" class="linkbtn" data-a="ocolreset">Back to the standard colours</button>` : ''}</div>`;
+    <div>${sw('warnCol', WARN_SW, wc)}</div>` : ''}
+    <div style="height:1px;background:var(--line)"></div><div><div class="small" style="font-size:14px;margin-bottom:8px">${wp ? 'Well over' : 'Over'}</div>${sw('overCol', OVER_SW, oc)}</div>
+    <div class="ovprevs">${np ? prev('Nearly', nc, 'near') : ''}${wp ? prev('Just over', wc, 'warn') : ''}${prev('Over', oc, 'over')}</div>
+    ${st.warnCol || st.overCol || st.warnPct != null || st.nearCol || st.nearPct != null ? `<button type="button" class="linkbtn" data-a="ocolreset">Back to the standard colours</button>` : ''}</div>`;
 }
 // ---------- weight chart ----------
 // Dots are your weigh-ins, the line is the smoothed trend. Axes are real dates and real weights.
@@ -1929,9 +1937,10 @@ const A = {
   retry: () => runOnline(ui.q.trim()),
   scan: () => { ui.scanFor = null; openScanner(); },
   ingscan: () => { ui.scanFor = 'recipe'; openScanner(); },
+  nearpct: d => { const st = S.state.settings; st.nearPct = clamp(nearPct() + +d.d, 0, 30); S.save(); render(); },
   warnpct: d => { const st = S.state.settings; st.warnPct = clamp(warnPct() + +d.d, 0, 50); S.save(); render(); },
   ocol: d => { const st = S.state.settings; st[d.k] = d.v || null; S.save(); applyOverColours(); render(); },
-  ocolreset: () => { const st = S.state.settings; delete st.warnCol; delete st.overCol; delete st.warnPct; S.save(); applyOverColours(); render(); toast('Back to the standard colours'); },
+  ocolreset: () => { const st = S.state.settings; delete st.warnCol; delete st.overCol; delete st.warnPct; delete st.nearCol; delete st.nearPct; S.save(); applyOverColours(); render(); toast('Back to the standard colours'); },
   theme: d => { S.state.settings.theme = d.v; S.save(); applyTheme(); render(); },
   favunit: d => {
     const cur = favUnits().slice(), i = cur.indexOf(d.v);
