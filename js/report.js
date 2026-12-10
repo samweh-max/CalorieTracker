@@ -74,7 +74,9 @@ class Doc {
 
 const r0 = v => Math.round(v || 0).toLocaleString('en-GB');
 const r1 = v => { const x = Math.round((v || 0) * 10) / 10; return (x % 1 ? x.toFixed(1) : String(x)); };
-const na = salt => Math.round((salt || 0) * 400);
+const CA = () => !!(S.state.profile && S.state.profile.country === 'CA');
+// Sodium in mg for Canada, salt in g elsewhere.
+const na = salt => CA() ? Math.round((salt || 0) * 400) : Math.round((salt || 0) * 100) / 100;
 function amountOf(e) {
   const u = (e.food.units || [])[e.unit] || { short: 'g', g: 1 };
   const plainUnit = ['g', 'ml', 'oz', 'fl oz', 'kg', 'lb', 'l', 'cup', 'tbsp', 'tsp'].indexOf(u.short) >= 0;
@@ -113,7 +115,7 @@ export function buildLogPdf(from, to) {
   logged.forEach(k => { const t = S.totals(st.days[k].entries); Object.keys(tot).forEach(n => { tot[n] += t[n] || 0; }); water += st.days[k].water || 0; });
   const n = Math.max(1, logged.length);
   const cards = [['Average energy', r0(tot.kcal / n) + ' kcal', 'Target ' + r0(plan.kcal) + ' kcal'], ['Protein', r1(tot.p / n) + ' g', 'Target ' + plan.p + ' g'], ['Carbohydrate', r1(tot.c / n) + ' g', 'Target ' + plan.c + ' g'], ['Fat', r1(tot.f / n) + ' g', 'Target ' + plan.f + ' g'],
-    ['Fibre', r1(tot.fib / n) + ' g', 'Target ' + plan.fib + ' g'], ['Sugars', r1(tot.sug / n) + ' g', 'per day'], ['Saturated fat', r1(tot.sat / n) + ' g', 'per day'], ['Sodium', r0(na(tot.salt / n)) + ' mg', 'per day']];
+    ['Fibre', r1(tot.fib / n) + ' g', 'Target ' + plan.fib + ' g'], ['Sugars', r1(tot.sug / n) + ' g', 'per day'], ['Saturated fat', r1(tot.sat / n) + ' g', 'per day'], [CA() ? 'Sodium' : 'Salt', CA() ? r0(na(tot.salt / n)) + ' mg' : na(tot.salt / n) + ' g', 'per day']];
   doc.text(M, y, 'Daily averages (logged days only)', { size: 11, bold: true }); y += 10;
   const cw = (R - M - 3 * 8) / 4;
   cards.forEach((c, i) => {
@@ -133,7 +135,7 @@ export function buildLogPdf(from, to) {
   y += 8;
 
   // ---- per-day tables ----
-  const cols = [['Meal', M, 'left', 54], ['Food', M + 56, 'left', 160], ['Amount', M + 218, 'left', 92], ['kcal', M + 334, 'right'], ['Prot g', M + 366, 'right'], ['Carb g', M + 398, 'right'], ['Fat g', M + 428, 'right'], ['Fibre g', M + 460, 'right'], ['Sugar g', M + 492, 'right'], ['Sodium mg', R, 'right']];
+  const cols = [['Meal', M, 'left', 54], ['Food', M + 56, 'left', 160], ['Amount', M + 218, 'left', 92], ['kcal', M + 334, 'right'], ['Prot g', M + 366, 'right'], ['Carb g', M + 398, 'right'], ['Fat g', M + 428, 'right'], ['Fibre g', M + 460, 'right'], ['Sugar g', M + 492, 'right'], [CA() ? 'Sodium mg' : 'Salt g', R, 'right']];
   const head = () => { doc.rect(M, y - 9, R - M, 13, '#E6ECEB'); cols.forEach(([l, x, a]) => doc.text(a === 'right' ? x - 2 : x + 2, y, l, { size: 7, bold: true, color: '#55646A', align: a })); y += 12; };
   if (!logged.length) { doc.text(M, y + 10, 'Nothing was logged in this period.', { size: 11, color: '#55646A' }); }
   keys.forEach(k => {
@@ -149,7 +151,7 @@ export function buildLogPdf(from, to) {
       es.forEach((e, i) => {
         if (need(14)) { doc.text(M, y + 4, fmtD(k) + ' (continued)', { size: 9, bold: true, color: '#55646A' }); y += 16; head(); }
         const nn = e.n || {};
-        const row = [i === 0 ? m : '', e.food.name + (e.food.brand ? ' (' + e.food.brand + ')' : ''), amountOf(e), r0(nn.kcal), r1(nn.p), r1(nn.c), r1(nn.f), r1(nn.fib), r1(nn.sug), r0(na(nn.salt))];
+        const row = [i === 0 ? m : '', e.food.name + (e.food.brand ? ' (' + e.food.brand + ')' : ''), amountOf(e), r0(nn.kcal), r1(nn.p), r1(nn.c), r1(nn.f), r1(nn.fib), r1(nn.sug), CA() ? r0(na(nn.salt)) : na(nn.salt)];
         cols.forEach(([, x, a, max], j) => doc.text(a === 'right' ? x - 2 : x + 2, y, row[j], { size: 7.8, bold: j === 0, align: a, max: max ? max - 4 : undefined, color: j === 0 ? '#2E6F69' : '#1F2A2E' }));
         y += 4; doc.line(M, y, R, y, '#EEF1F1'); y += 9;
       });
@@ -157,7 +159,7 @@ export function buildLogPdf(from, to) {
     const t = S.totals(d.entries);
     need(16);
     doc.rect(M, y - 9, R - M, 14, '#F7F1E6');
-    const trow = ['Total', '', '', r0(t.kcal), r1(t.p), r1(t.c), r1(t.f), r1(t.fib), r1(t.sug), r0(na(t.salt))];
+    const trow = ['Total', '', '', r0(t.kcal), r1(t.p), r1(t.c), r1(t.f), r1(t.fib), r1(t.sug), CA() ? r0(na(t.salt)) : na(t.salt)];
     cols.forEach(([, x, a], j) => { if (trow[j]) doc.text(a === 'right' ? x - 2 : x + 2, y, trow[j], { size: 8, bold: true, align: a }); });
     y += 26;
   });

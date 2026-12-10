@@ -408,7 +408,7 @@ const CAT_RULES = [
   ['snack', /(rice cake|crispbread)/],
   ['grain', /(weetabix|wheat biscuit|noodle|shredded wheat)/],
   ['veg', /(sweet potato|oven chips|fries|potato|wedges|green beans|runner beans|hash brown)/],
-  ['sweet', /(maamoul|baklava|knafeh|kunafa|biscuit|cookie|cake|ice cream|sweets?\b|candy|donut|doughnut|brownie|\bjam\b|honey|sugar|syrup|dessert|pudding|muffin|flapjack|digestive)/],
+  ['sweet', /(chocolate|\bchoc\b|maamoul|baklava|knafeh|kunafa|biscuit|cookie|cake|ice cream|sweets?\b|candy|donut|doughnut|brownie|\bjam\b|honey|sugar|syrup|dessert|pudding|muffin|flapjack|digestive)/],
   ['cheese', /(cheese|cheddar|mozzarella|feta|brie|parmesan|halloumi|camembert)/],
   ['egg', /\beggs?\b|omelette/],
   ['dairy', /\b(milk|yog(h)?urt|kefir|skyr|cream|oat drink|soya drink|almond drink|labneh|laban|ayran)\b/],

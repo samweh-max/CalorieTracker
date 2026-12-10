@@ -28,6 +28,30 @@ export function streakCells() {
 }
 
 /* ---------- weight ---------- */
+// A smoothed weight trend, one value per day from the first weigh-in to the last.
+// Gaps are filled by drawing a straight line between weigh-ins, then each day nudges the
+// trend 10% of the way towards the scale (the "Hacker's Diet" method) so daily water swings even out.
+export function weightTrend() {
+  const ws = weightsSorted(); if (!ws.length) return [];
+  const byDay = {}; ws.forEach(w => { byDay[w[0]] = w[1]; });
+  const out = []; let t = ws[0][1], i = 0;
+  for (let k = ws[0][0]; k <= ws[ws.length - 1][0]; k = S.addDays(k, 1)) {
+    while (i < ws.length - 1 && ws[i + 1][0] <= k) i++;
+    const a = ws[i], b = ws[Math.min(i + 1, ws.length - 1)];
+    const span = (S.parseKey(b[0]) - S.parseKey(a[0])) / 864e5, f = span > 0 ? (S.parseKey(k) - S.parseKey(a[0])) / 864e5 / span : 0;
+    const est = a[1] + (b[1] - a[1]) * Math.min(1, f);
+    if (out.length) t += 0.1 * (est - t);
+    out.push({ k, w: byDay[k] != null ? byDay[k] : null, t });
+  }
+  return out;
+}
+// kg per week from the trend over the last `days` days (least-squares slope).
+export function trendRate(tr, days = 28) {
+  const seg = tr.slice(-days); if (seg.length < 7) return null;
+  const n = seg.length, mx = (n - 1) / 2, my = seg.reduce((a, d) => a + d.t, 0) / n;
+  let num = 0, den = 0; seg.forEach((d, i) => { num += (i - mx) * (d.t - my); den += (i - mx) ** 2; });
+  return den ? num / den * 7 : null;
+}
 export function weightsSorted() { return S.state.weights.slice().sort((a, b) => a[0] < b[0] ? -1 : 1); }
 
 const LOSE_THINGS = [[0.5, 'a bag of pasta'], [1, 'a pineapple'], [2, 'a newborn lamb'], [3, 'an Atlantic salmon'], [4, 'a house cat'], [5, 'a Christmas turkey'], [7, 'a bowling ball'], [10, 'a corgi'], [12, 'a car tyre'], [15, 'a Border collie'], [20, 'a sack of potatoes'], [25, 'a fully grown Labrador'], [30, 'a baby elephant\'s leg… roughly'], [40, 'a giant panda cub']];
@@ -57,42 +81,62 @@ export function journey() {
   return { start, goal, now, losing, total, progress, marks, maintaining: total < 0.1 };
 }
 
-/* ---------- food ratings ---------- */
-// For every food logged on 5+ days, how often those days ended over target.
-export function foodRatings(minDays = 5) {
-  const plan = S.plan(); if (!plan) return {};
-  const today = S.todayKey();
-  const per = {};
-  Object.keys(S.state.days).forEach(k => {
-    if (k === today) return; // today isn't finished yet
-    const d = S.state.days[k]; if (!d.entries.length) return;
-    const over = S.totals(d.entries).kcal > plan.kcal * 1.02;
+/* ---------- food ratings ----------
+   Judged on what the food gives you per 100 kcal: protein, fibre and fruit/veg count for it;
+   added sugar, saturated fat, salt, alcohol and "empty" energy-dense snacks count against it.
+   Natural sugar in fruit and milk, and the fat in oils, nuts and dairy, are penalised less. */
+export function foodQuality(food) {
+  const per = (food && food.per) || {}, kc = per.kcal || 0;
+  if (kc < 12) return null; // water, black coffee, diet drinks: nothing to rate
+  const k = 100 / kc, P = (per.p || 0) * k, Fi = (per.fib || 0) * k, Su = (per.sug || 0) * k, Sa = (per.sat || 0) * k, Na = (per.salt || 0) * k;
+  const nm = (food.name || '').toLowerCase();
+  let cat = F.catOf(food);
+  if (/chocolate|biscuit|cookie|cake|brownie|ice cream|sweets|candy|dessert|doughnut|donut|pastry|croissant/.test(nm)) cat = 'sweet';
+  else if (/\bchips\b|fries|crisps/.test(nm) && cat === 'veg') cat = 'snack';
+  else if (/latte|cappuccino|flat white|milk|laban|ayran|kefir/.test(nm) && (cat === 'hot' || cat === 'drink')) cat = 'dairy';
+  const fruitveg = cat === 'fruit' || cat === 'veg', fatOk = cat === 'oil' || cat === 'nut' || cat === 'dairy' || cat === 'cheese' || cat === 'egg' || cat === 'fish';
+  const drink = !!food.liquid || cat === 'drink', alcohol = cat === 'alcohol', treat = cat === 'sweet' || cat === 'snack';
+  const why = [], bad = [];
+  let pos = Math.min(P / 6, 1.5) + Math.min(Fi / 2.5, 1.5) + (fruitveg ? 1 : 0) + (cat === 'fish' || cat === 'egg' || cat === 'nut' ? 0.3 : 0);
+  if (P >= 6) why.push('high protein'); if (Fi >= 2.5) why.push('high fibre'); if (cat === 'fruit') why.push('fruit'); if (cat === 'veg') why.push('veg');
+  const sugW = cat === 'fruit' ? 0.25 : cat === 'dairy' || cat === 'veg' ? 0.4 : 1;
+  const sug = Math.min(Su / 8, 2) * sugW, sat = Math.min(Sa / 2, 1.5) * (fatOk ? (cat === 'oil' ? 0.6 : 0.4) : 1), salt = Math.min(Na / 0.8, 0.8);
+  const dense = kc > 400 && P < 4 && Fi < 2 && !fatOk ? 0.6 : 0, sweetDrink = drink && Su >= 5 && cat !== 'dairy' ? 0.8 : 0;
+  const neg = sug + sat + salt + dense + sweetDrink + (treat ? 0.7 : 0) + (alcohol ? 1.5 : 0);
+  if (alcohol) bad.push('alcohol'); else if (sweetDrink) bad.push('sugary drink'); else if (sug >= 0.9) bad.push('high sugar');
+  if (sat >= 0.9) bad.push('high saturated fat'); if (salt >= 0.7) bad.push('salty'); if (dense && !bad.length) bad.push('lots of calories, little goodness');
+  if (treat && !bad.length) bad.push(cat === 'snack' ? 'snack food' : 'sweet treat');
+  if (!bad.length && pos - neg <= -0.8) bad.push(Sa * 9 > 20 ? 'mostly saturated fat' : 'not much goodness per calorie');
+  const score = pos - neg;
+  if (score >= 0.8 && !why.length) why.push(Su < 5 && Sa < 1 ? 'low in sugar and fat' : 'good value for its calories');
+  return { score, verdict: score >= 0.8 ? 'good' : score <= -0.8 ? 'treat' : 'ok', why, bad };
+}
+const cap = t => t ? t.charAt(0).toUpperCase() + t.slice(1) : t;
+// Over the chosen days: which foods do you the most good, and which treats cost the most calories.
+export function foodReport(keys) {
+  const today = S.todayKey(), per = {}; let kcal = 0, treatKcal = 0, nDays = 0;
+  keys.forEach(k => {
+    if (k > today) return; const d = S.state.days[k]; if (!d || !d.entries.length) return; nDays++;
     const seen = new Set();
     d.entries.forEach(e => {
-      const id = e.food.recipeId || e.food.id;
-      if (seen.has(id)) return; seen.add(id);
-      const r = per[id] || (per[id] = { id, name: e.food.name, food: e.food, days: 0, over: 0, kcal: 0 });
-      r.days++; if (over) r.over++; r.kcal += e.n.kcal;
+      const id = e.food.recipeId || e.food.id, f = S.state.foods[id] || e.food;
+      const q = foodQuality(f); kcal += e.n.kcal; if (!q) return;
+      const r = per[id] || (per[id] = { id, name: e.food.name, food: f, q, days: 0, times: 0, kcal: 0, snacks: 0 });
+      r.times++; r.kcal += e.n.kcal; if (e.meal === 'Snacks') r.snacks++;
+      if (!seen.has(id)) { seen.add(id); r.days++; }
+      if (q.verdict === 'treat') treatKcal += e.n.kcal;
     });
   });
-  const out = {};
-  Object.values(per).forEach(r => {
-    if (r.days < minDays) return;
-    const share = r.over / r.days;
-    r.avgKcal = r.kcal / r.days;
-    r.verdict = share >= 0.6 ? 'bad' : share <= 0.25 ? 'good' : 'mixed';
-    r.note = r.verdict === 'bad' ? `Eating this usually takes you over your limit (${r.over} of ${r.days} days)`
-      : r.verdict === 'good' ? `This helps you stay on track (on target ${r.days - r.over} of ${r.days} days)`
-      : `Mixed — over on ${r.over} of ${r.days} days`;
-    out[r.id] = r;
-  });
-  return out;
+  const all = Object.values(per);
+  const good = all.filter(r => r.q.verdict === 'good').sort((a, b) => b.days - a.days || b.q.score - a.q.score).slice(0, 3);
+  const treats = all.filter(r => r.q.verdict === 'treat').sort((a, b) => b.kcal - a.kcal).slice(0, 3);
+  return { good, treats, kcal, treatKcal, nDays, share: kcal ? treatKcal / kcal : 0 };
 }
-let ratingCache = null, ratingStamp = '';
+// Badge for a single food (food list and food sheet).
 export function ratingFor(food) {
-  const stamp = Object.keys(S.state.days).length + ':' + JSON.stringify(Object.values(S.state.days).map(d => d.entries.length).reduce((a, b) => a + b, 0)) + ':' + S.todayKey();
-  if (!ratingCache || stamp !== ratingStamp) { ratingCache = foodRatings(); ratingStamp = stamp; }
-  return ratingCache[food.recipeId || food.id] || null;
+  const q = foodQuality(food); if (!q || q.verdict === 'ok') return null;
+  return { verdict: q.verdict === 'good' ? 'good' : 'bad', short: q.verdict === 'good' ? 'Nourishing' + (q.why[0] ? ' · ' + q.why[0] : '') : 'Treat' + (q.bad[0] ? ' · ' + q.bad[0] : ''),
+    note: q.verdict === 'good' ? 'Nourishing choice: ' + (q.why.join(', ') || 'good value for its calories') + '.' : cap(q.bad.join(', ') || 'low in goodness') + '. Fine now and then, and the easiest calories to cut.' };
 }
 
 /* ---------- milestones ----------

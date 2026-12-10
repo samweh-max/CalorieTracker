@@ -336,7 +336,7 @@ export function contextLines(c) {
     if (t.fib >= plan.fib) L.push('Fibre goal hit. Everything is… moving along nicely.');
     else if (hr >= 16) L.push(r0(t.fib) + ' g of fibre so far. Lentils, chickpeas, anything!');
     if (t.sug > 50) L.push(r0(t.sug) + ' g of sugar today. My teeth are nervous.');
-    const na = t.salt * 400; if (na > 2300) L.push(r0(na) + ' mg of sodium. I\'m basically a pickle.');
+    const na = t.salt * 400; if (na > 2300) L.push((S.state.profile && S.state.profile.country === 'CA' ? r0(na) + ' mg of sodium' : (Math.round(t.salt * 10) / 10) + ' g of salt') + '. I\'m basically a pickle.');
     const meals = new Set(es.map(e => e.meal));
     if (c.isToday && hr >= 14 && !meals.has('Lunch')) L.push('No lunch logged. Did we forget, or are we lying?');
     if (c.isToday && hr >= 20 && !meals.has('Dinner')) L.push('Dinner? Hello? Anyone in the kitchen?');
